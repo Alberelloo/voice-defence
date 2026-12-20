@@ -9,7 +9,7 @@ from app.config import Settings, get_settings
 from app.db import SessionLocal, check_db, engine
 from app.errors import ApiError, api_error_handler
 from app.object_store import MinioObjectStore, ObjectStore
-from app.routers import admin_auth
+from app.routers import admin_audit, admin_auth
 from app.security import seed_admin
 
 
@@ -51,6 +51,7 @@ def create_app(settings: Settings | None = None, object_store: ObjectStore | Non
         )
 
     app.include_router(admin_auth.router)
+    app.include_router(admin_audit.router)
 
     @app.get("/healthz")
     def healthz():
