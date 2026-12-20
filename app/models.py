@@ -1,4 +1,4 @@
-"""SQLAlchemy-модели (README §5, канон схемы)."""
+"""SQLAlchemy-модели сервиса."""
 
 from __future__ import annotations
 

@@ -38,7 +38,7 @@ def decode_access_token(token: str, secret: str) -> dict:
 
 
 def seed_admin(db, settings: Settings) -> None:
-    """Создать админа из env, если его ещё нет (T02)."""
+    """Создать администратора из env, если его ещё нет."""
     if not settings.admin_email or not settings.admin_password:
         return
     existing = db.query(AdminUser).filter(AdminUser.email == settings.admin_email).first()

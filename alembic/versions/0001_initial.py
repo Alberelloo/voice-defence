@@ -1,4 +1,4 @@
-"""initial schema (README §5)
+"""initial schema
 
 Revision ID: 0001_initial
 Revises:

@@ -54,7 +54,7 @@ def create_app(
                 settings.s3_bucket,
             )
 
-    # Требование T01: при недоступной БД на старте — падаем с понятной ошибкой.
+    # При недоступной БД на старте — падаем с понятной ошибкой.
     try:
         with engine.connect() as conn:
             conn.execute(text("SELECT 1"))
@@ -63,7 +63,7 @@ def create_app(
             "Database is unavailable at startup. Проверьте DATABASE_URL и доступность PostgreSQL."
         ) from exc
 
-    # T02: сидирование админа из env, если его ещё нет.
+    # Создаём администратора из env, если его ещё нет.
     with SessionLocal() as db:
         seed_admin(db, settings)
 

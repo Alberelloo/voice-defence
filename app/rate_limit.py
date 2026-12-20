@@ -5,7 +5,7 @@ from collections import defaultdict, deque
 
 
 class SlidingWindowLimiter:
-    """Простой in-memory rate limiter (single-process MVP)."""
+    """Простой in-memory rate limiter (single-process)."""
 
     def __init__(self, limit: int, window_seconds: float) -> None:
         self.limit = max(0, int(limit))

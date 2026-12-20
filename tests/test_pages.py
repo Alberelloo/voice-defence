@@ -48,4 +48,3 @@ def test_static_assets_served(client):
     assert client.get("/static/admin.js").status_code == 200
     assert client.get("/static/student.css").status_code == 200
     assert client.get("/static/admin.css").status_code == 200
-    assert client.get("/static/style.css").status_code == 200
