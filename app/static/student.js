@@ -154,8 +154,8 @@
     const pipeline = pageData.pipeline || {};
     const label = (pageData.student_label || '').trim() || 'студент';
     studentLabel.textContent = label;
-    step1Pipeline.textContent = pipeline.name || 'Голосовая защита';
-    callPipelineName.textContent = pipeline.name || '';
+    step1Pipeline.textContent = 'Учебная защита';
+    callPipelineName.textContent = 'Онлайн-диалог';
     consentText.textContent = pipeline.consent_text || '';
     allowedTypes.textContent = `Форматы: ${(pipeline.allowed_file_types || []).join(', ')}`;
     fileLimits.textContent =
