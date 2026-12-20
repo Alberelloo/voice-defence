@@ -1,0 +1,565 @@
+from __future__ import annotations
+
+import asyncio
+import base64
+import io
+import wave
+from dataclasses import dataclass, field
+from datetime import datetime, timezone
+from typing import Any
+
+from fastapi import APIRouter, WebSocket, WebSocketDisconnect
+from sqlalchemy import func
+
+from app.db import SessionLocal
+from app.errors import ApiError
+from app.models import Link, Session, SubmissionFile, Turn
+from app.routers.student import resolve_link
+from app.verification import schedule_verification
+from app.voice.base import Event, SessionConfig
+
+router = APIRouter()
+
+ACTIVE_SESSIONS: set[str] = set()
+
+
+def _now() -> datetime:
+    return datetime.now(timezone.utc)
+
+
+@dataclass
+class CallState:
+    session_id: str
+    link_id: str
+    store: Any
+    max_turns: int = 20
+    user_pcm: bytearray = field(default_factory=bytearray)
+    user_sample_rate: int = 16000
+    student_turns: int = 0
+    current_agent_turn_id: str | None = None
+    current_agent_turn_seq: int | None = None
+    current_agent_audio: bytearray = field(default_factory=bytearray)
+    current_agent_sample_rate: int = 24000
+    finalized: bool = False
+    stopped: bool = False
+    grace_seconds: float = 60.0
+    websocket: Any = None
+    send_lock: asyncio.Lock = field(default_factory=asyncio.Lock)
+
+
+async def _send(state: CallState, payload: dict) -> None:
+    try:
+        async with state.send_lock:
+            await state.websocket.send_json(payload)
+    except Exception:
+        pass
+
+
+def _wav_bytes(pcm: bytes, sample_rate: int) -> bytes:
+    buf = io.BytesIO()
+    with wave.open(buf, "wb") as w:
+        w.setnchannels(1)
+        w.setsampwidth(2)
+        w.setframerate(sample_rate)
+        w.writeframes(pcm)
+    return buf.getvalue()
+
+
+def _pcm_duration(pcm: bytes, sample_rate: int) -> float:
+    return len(pcm) / float(sample_rate * 2)
+
+
+def _persist_user_audio(state: CallState) -> None:
+    if not state.user_pcm:
+        return
+    key = f"audio/sessions/{state.session_id}/user.wav"
+    state.store.put(key, _wav_bytes(bytes(state.user_pcm), state.user_sample_rate), "audio/wav")
+    with SessionLocal() as db:
+        session = db.get(Session, state.session_id)
+        if session is not None:
+            session.user_audio_storage_key = key
+            session.user_audio_duration_s = _pcm_duration(bytes(state.user_pcm), state.user_sample_rate)
+            db.commit()
+
+
+def _load_user_audio(state: CallState) -> None:
+    with SessionLocal() as db:
+        session = db.get(Session, state.session_id)
+        if session is None or not session.user_audio_storage_key:
+            return
+        key = session.user_audio_storage_key
+        if not state.store.exists(key):
+            return
+        try:
+            with wave.open(io.BytesIO(state.store.get(key)), "rb") as w:
+                state.user_pcm.extend(w.readframes(w.getnframes()))
+                state.user_sample_rate = w.getframerate()
+        except Exception:
+            pass
+
+
+def _create_turn(
+    db,
+    session: Session,
+    role: str,
+    text: str = "",
+) -> Turn:
+    elapsed = 0.0
+    if session.started_at is not None:
+        elapsed = max(0.0, (_now() - session.started_at).total_seconds())
+    max_seq = db.query(func.coalesce(func.max(Turn.seq), 0)).filter(Turn.session_id == session.id).scalar() or 0
+    turn = Turn(
+        session_id=session.id,
+        seq=int(max_seq) + 1,
+        role=role,
+        text=text,
+        ts_start=elapsed,
+        ts_end=elapsed,
+    )
+    db.add(turn)
+    db.commit()
+    db.refresh(turn)
+    return turn
+
+
+def _add_student_turn(state: CallState, text: str) -> int:
+    with SessionLocal() as db:
+        session = db.get(Session, state.session_id)
+        if session is None:
+            return 0
+        _create_turn(db, session, "student", text)
+    state.student_turns += 1
+    return state.student_turns
+
+
+def _start_agent_turn(state: CallState) -> int:
+    with SessionLocal() as db:
+        session = db.get(Session, state.session_id)
+        if session is None:
+            return 0
+        turn = _create_turn(db, session, "agent", "")
+        state.current_agent_turn_id = turn.id
+        state.current_agent_turn_seq = turn.seq
+        state.current_agent_audio = bytearray()
+        return turn.seq
+
+
+def _update_current_agent_text(state: CallState, text: str) -> None:
+    if not state.current_agent_turn_id:
+        return
+    with SessionLocal() as db:
+        turn = db.get(Turn, state.current_agent_turn_id)
+        if turn is not None:
+            turn.text = text
+            db.commit()
+
+
+def _finish_agent_turn(state: CallState) -> None:
+    if not state.current_agent_turn_id:
+        return
+    turn_id = state.current_agent_turn_id
+    if state.current_agent_audio:
+        key = f"audio/turns/{turn_id}.wav"
+        state.store.put(
+            key,
+            _wav_bytes(bytes(state.current_agent_audio), state.current_agent_sample_rate),
+            "audio/wav",
+        )
+        with SessionLocal() as db:
+            turn = db.get(Turn, turn_id)
+            if turn is not None:
+                turn.agent_audio_storage_key = key
+                turn.audio_duration_s = _pcm_duration(
+                    bytes(state.current_agent_audio), state.current_agent_sample_rate
+                )
+                db.commit()
+    state.current_agent_turn_id = None
+    state.current_agent_turn_seq = None
+    state.current_agent_audio = bytearray()
+
+
+def _mark_barge_in(state: CallState) -> None:
+    if not state.current_agent_turn_id:
+        return
+    with SessionLocal() as db:
+        turn = db.get(Turn, state.current_agent_turn_id)
+        if turn is not None:
+            turn.barge_in = True
+            db.commit()
+
+
+def _accumulate_usage(state: CallState, event: Event) -> None:
+    with SessionLocal() as db:
+        session = db.get(Session, state.session_id)
+        if session is None:
+            return
+        usage = dict(session.usage_cost or {})
+        for key, value in (
+            ("input_tokens", event.input_tokens),
+            ("output_tokens", event.output_tokens),
+            ("audio_in_s", event.audio_in_s),
+            ("audio_out_s", event.audio_out_s),
+        ):
+            if value is not None:
+                usage[key] = float(usage.get(key, 0) or 0) + value
+        session.usage_cost = usage
+        db.commit()
+
+
+def _finalize_stale_session(session_id: str) -> None:
+    """Финализирует сессию без клиента (истекло grace-окно)."""
+    if session_id in ACTIVE_SESSIONS:
+        return
+    with SessionLocal() as db:
+        session = db.get(Session, session_id)
+        if session is None or session.status != "in_progress":
+            return
+        student_count = (
+            db.query(Turn)
+            .filter(Turn.session_id == session_id, Turn.role == "student")
+            .count()
+        )
+        status = "completed" if student_count >= 1 else "failed"
+        error = None if status == "completed" else "client_disconnected"
+        session.status = status
+        session.error = error
+        session.ended_at = _now()
+        link = db.get(Link, session.link_id)
+        if link is not None:
+            if status == "completed":
+                link.status = "completed"
+            elif link.status == "in_progress":
+                link.status = "opened"
+        db.commit()
+        if status == "completed":
+            schedule_verification(db, session_id)
+
+
+async def _grace_finalize(session_id: str, seconds: float) -> None:
+    await asyncio.sleep(max(0.0, seconds))
+    _finalize_stale_session(session_id)
+
+
+async def _finalize_state(state: CallState, status: str, error: str | None = None) -> None:
+    if state.finalized:
+        return
+    state.finalized = True
+    ACTIVE_SESSIONS.discard(state.session_id)
+    _persist_user_audio(state)
+    with SessionLocal() as db:
+        session = db.get(Session, state.session_id)
+        if session is None:
+            return
+        if session.status == "in_progress":
+            session.status = status
+            session.error = error
+            session.ended_at = _now()
+            link = db.get(Link, session.link_id)
+            if link is not None:
+                if status == "completed":
+                    link.status = "completed"
+                elif link.status == "in_progress":
+                    link.status = "opened"
+            db.commit()
+            if status == "completed":
+                schedule_verification(db, session.id)
+
+
+def _build_session_config(db, link: Link) -> SessionConfig:
+    snapshot = link.config_snapshot or {}
+    dialog = snapshot.get("dialog_config") or {}
+    files = (
+        db.query(SubmissionFile)
+        .filter(SubmissionFile.link_id == link.id)
+        .order_by(SubmissionFile.created_at.asc())
+        .all()
+    )
+    parts = []
+    for f in files:
+        text = (f.extracted_text or "")[:20000]
+        parts.append(f"### {f.name}\n{text}")
+    file_context = "\n\n".join(parts)[:80000]
+    return SessionConfig(
+        provider=dialog.get("provider", ""),
+        model_id=dialog.get("model_id"),
+        voice=dialog.get("voice", ""),
+        language=dialog.get("language", "ru-RU"),
+        role_prompt=dialog.get("role_prompt", ""),
+        question_bank=dialog.get("question_bank", []) or [],
+        probing_instructions=dialog.get("probing_instructions", ""),
+        turn_detection=dialog.get("turn_detection", {}) or {},
+        file_access=bool(dialog.get("file_access", True)),
+        max_turns=int(dialog.get("max_turns", 20)),
+        max_duration_s=int(dialog.get("max_duration_s", 900)),
+        file_context=file_context,
+    )
+
+
+async def _handle_backend_event(event: Event, state: CallState) -> None:
+    if event.type == "ready":
+        await _send(state, {"type": "ready"})
+    elif event.type == "user_transcript":
+        await _send(state, {"type": "user_transcript", "text": event.text or "", "final": bool(event.final)})
+        if event.final and (event.text or ""):
+            count = _add_student_turn(state, event.text or "")
+            if count >= state.max_turns:
+                await _finalize_state(state, "completed")
+                await _send(state, {"type": "finished", "session_id": state.session_id})
+                await state.websocket.close(code=4002)
+                state.stopped = True
+    elif event.type == "agent_turn_start":
+        seq = _start_agent_turn(state)
+        await _send(state, {"type": "agent_turn_start", "seq": seq})
+    elif event.type == "agent_text":
+        await _send(state, {"type": "agent_text", "text": event.text or "", "final": bool(event.final)})
+        if event.final and (event.text or ""):
+            if not state.current_agent_turn_id:
+                _start_agent_turn(state)
+            _update_current_agent_text(state, event.text or "")
+    elif event.type == "agent_audio":
+        if event.data:
+            if not state.current_agent_turn_id:
+                _start_agent_turn(state)
+            state.current_agent_audio.extend(event.data)
+            if event.sample_rate:
+                state.current_agent_sample_rate = event.sample_rate
+            await _send(
+                state,
+                {
+                    "type": "agent_audio",
+                    "data": base64.b64encode(event.data).decode("ascii"),
+                    "sample_rate": state.current_agent_sample_rate,
+                },
+            )
+    elif event.type == "agent_turn_end":
+        seq = state.current_agent_turn_seq
+        _finish_agent_turn(state)
+        await _send(state, {"type": "agent_turn_end", "seq": seq})
+    elif event.type == "interrupted":
+        await _send(state, {"type": "interrupted"})
+        _mark_barge_in(state)
+    elif event.type in ("tool_call", "tool_output"):
+        await _send(
+            state,
+            {
+                "type": event.type,
+                "name": event.name,
+                "args": event.args,
+                "result": event.result,
+            },
+        )
+    elif event.type == "usage":
+        _accumulate_usage(state, event)
+        await _send(
+            state,
+            {
+                "type": "usage",
+                "input_tokens": event.input_tokens,
+                "output_tokens": event.output_tokens,
+                "audio_in_s": event.audio_in_s,
+                "audio_out_s": event.audio_out_s,
+            },
+        )
+    elif event.type == "error":
+        await _send(state, {"type": "error", "code": event.code or "provider_error", "message": event.message or ""})
+        await _finalize_state(state, "failed", error="provider_error")
+        await state.websocket.close(code=4001)
+        state.stopped = True
+    elif event.type == "finished":
+        await _send(state, {"type": "finished", "session_id": state.session_id})
+        await _finalize_state(state, "completed")
+        await state.websocket.close(code=1000)
+        state.stopped = True
+
+
+async def _consume_backend_events(backend, state: CallState) -> None:
+    try:
+        async for event in backend.events():
+            await _handle_backend_event(event, state)
+            if state.stopped:
+                break
+    except asyncio.CancelledError:
+        raise
+    except Exception:
+        if not state.finalized:
+            await _send(state, {"type": "error", "code": "provider_error", "message": "provider error"})
+            await _finalize_state(state, "failed", error="provider_error")
+            await state.websocket.close(code=4001)
+            state.stopped = True
+
+
+@router.websocket("/ws/student/{token}/call")
+async def student_call_ws(websocket: WebSocket, token: str):
+    await websocket.accept()
+
+    db = SessionLocal()
+    try:
+        try:
+            link = resolve_link(db, token)
+        except ApiError as exc:
+            code = 4401 if exc.code in ("link_invalid", "unauthorized") else 4409
+            await websocket.close(code=code)
+            return
+
+        if link.consent_accepted_at is None:
+            await websocket.send_json(
+                {"type": "error", "code": "consent_required", "message": "Consent required"}
+            )
+            await websocket.close(code=4401)
+            return
+
+        # ждём start
+        while True:
+            message = await websocket.receive_json()
+            mtype = message.get("type")
+            if mtype == "start":
+                break
+            if mtype == "finish":
+                await websocket.close(code=4409)
+                return
+            if mtype == "ping":
+                await websocket.send_json({"type": "pong"})
+                continue
+            await websocket.send_json(
+                {"type": "error", "code": "not_started", "message": "Send start first"}
+            )
+
+        link = resolve_link(db, token)
+        if link.status in ("completed", "revoked", "expired"):
+            await websocket.close(code=4409)
+            return
+
+        existing = (
+            db.query(Session)
+            .filter(Session.link_id == link.id, Session.status == "in_progress")
+            .order_by(Session.created_at.desc())
+            .first()
+        )
+
+        config = _build_session_config(db, link)
+        if existing is None:
+            if link.status != "opened":
+                await websocket.close(code=4409)
+                return
+            if config.provider == "qwen_omni_realtime":
+                await websocket.send_json(
+                    {"type": "error", "code": "not_implemented", "message": "Qwen provider is not implemented"}
+                )
+                await websocket.close(code=4001)
+                return
+            if config.provider != "yandex_realtime":
+                await websocket.send_json(
+                    {"type": "error", "code": "provider_unavailable", "message": "Unsupported provider"}
+                )
+                await websocket.close(code=4001)
+                return
+            session = Session(
+                link_id=link.id,
+                pipeline_id=link.pipeline_id,
+                status="in_progress",
+                provider=config.provider,
+                model_id=config.model_id,
+                voice=config.voice,
+                language=config.language,
+                config_snapshot=link.config_snapshot,
+                started_at=_now(),
+                usage_cost={},
+            )
+            db.add(session)
+            link.status = "in_progress"
+            db.commit()
+            db.refresh(session)
+        else:
+            session = existing
+
+        store = websocket.app.state.object_store
+        state = CallState(
+            session_id=session.id,
+            link_id=link.id,
+            store=store,
+            max_turns=config.max_turns,
+            websocket=websocket,
+            grace_seconds=float(getattr(websocket.app.state, "grace_seconds", 60.0)),
+        )
+        _load_user_audio(state)
+        with SessionLocal() as count_db:
+            state.student_turns = (
+                count_db.query(Turn)
+                .filter(Turn.session_id == session.id, Turn.role == "student")
+                .count()
+            )
+        ACTIVE_SESSIONS.add(session.id)
+
+        await websocket.send_json({"type": "session_created", "session_id": session.id})
+
+        factory = websocket.app.state.voice_backend_factory
+        backend = factory(config)
+        try:
+            await backend.connect(config)
+        except Exception:
+            await _send(state, {"type": "error", "code": "provider_error", "message": "Provider connection failed"})
+            await _finalize_state(state, "failed", error="provider_error")
+            await websocket.close(code=4001)
+            return
+
+        event_task = asyncio.create_task(_consume_backend_events(backend, state))
+        try:
+            while True:
+                message = await websocket.receive_json()
+                if state.stopped:
+                    break
+                mtype = message.get("type")
+                if mtype == "ping":
+                    await _send(state, {"type": "pong"})
+                elif mtype == "audio":
+                    raw = message.get("data") or ""
+                    try:
+                        chunk = base64.b64decode(raw) if raw else b""
+                    except Exception:
+                        await _send(state, {"type": "error", "code": "validation_error", "message": "Invalid audio data"})
+                        continue
+                    if chunk:
+                        state.user_pcm.extend(chunk)
+                        await backend.send_audio(chunk)
+                elif mtype == "text":
+                    text = message.get("text") or ""
+                    if not text:
+                        continue
+                    count = _add_student_turn(state, text)
+                    if count >= state.max_turns:
+                        await _finalize_state(state, "completed")
+                        await _send(state, {"type": "finished", "session_id": state.session_id})
+                        await websocket.close(code=4002)
+                        state.stopped = True
+                        break
+                    await backend.send_text(text)
+                elif mtype == "interrupt":
+                    await backend.interrupt()
+                    _mark_barge_in(state)
+                elif mtype == "finish":
+                    await _finalize_state(state, "completed")
+                    await _send(state, {"type": "finished", "session_id": state.session_id})
+                    await websocket.close(code=1000)
+                    break
+                else:
+                    await _send(state, {"type": "error", "code": "validation_error", "message": "Unknown message type"})
+        except WebSocketDisconnect:
+            if not state.finalized:
+                ACTIVE_SESSIONS.discard(session.id)
+                _persist_user_audio(state)
+                asyncio.create_task(_grace_finalize(session.id, state.grace_seconds))
+        finally:
+            ACTIVE_SESSIONS.discard(session.id)
+            event_task.cancel()
+            try:
+                await event_task
+            except (asyncio.CancelledError, Exception):
+                pass
+            try:
+                await backend.close()
+            except Exception:
+                pass
+    except WebSocketDisconnect:
+        pass
+    finally:
+        db.close()

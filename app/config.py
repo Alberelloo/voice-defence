@@ -20,6 +20,7 @@ class Settings(BaseSettings):
 
     yandex_api_key: str = ""
     yandex_folder_id: str = ""
+    yandex_realtime_url: str = ""
     llm_providers: str = "{}"
     cost_rates: str = "{}"
 

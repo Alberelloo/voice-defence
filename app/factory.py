@@ -17,11 +17,18 @@ from app.routers import (
     admin_pipelines,
     admin_verifier_models,
     student,
+    student_ws,
 )
+from app.voice.yandex import YandexRealtimeBackend
 from app.security import seed_admin
 
 
-def create_app(settings: Settings | None = None, object_store: ObjectStore | None = None) -> FastAPI:
+def create_app(
+    settings: Settings | None = None,
+    object_store: ObjectStore | None = None,
+    voice_backend_factory=None,
+    grace_seconds: float = 60.0,
+) -> FastAPI:
     settings = settings or get_settings()
 
     if object_store is None:
@@ -48,6 +55,15 @@ def create_app(settings: Settings | None = None, object_store: ObjectStore | Non
     app = FastAPI(title="Voice Defence", version="0.1.0")
     app.state.settings = settings
     app.state.object_store = object_store
+    app.state.grace_seconds = grace_seconds
+    if voice_backend_factory is None:
+        def voice_backend_factory(config):  # noqa: ANN001
+            return YandexRealtimeBackend(
+                url=settings.yandex_realtime_url,
+                api_key=settings.yandex_api_key,
+                folder_id=settings.yandex_folder_id,
+            )
+    app.state.voice_backend_factory = voice_backend_factory
 
     app.add_exception_handler(ApiError, api_error_handler)
 
@@ -65,6 +81,7 @@ def create_app(settings: Settings | None = None, object_store: ObjectStore | Non
     app.include_router(admin_pipelines.router)
     app.include_router(admin_links.router)
     app.include_router(student.router)
+    app.include_router(student_ws.router)
 
     @app.get("/healthz")
     def healthz():

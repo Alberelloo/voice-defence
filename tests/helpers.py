@@ -17,16 +17,18 @@ def setup_pipeline(
     max_total_bytes: int = 5000,
     max_files: int = 5,
     default_duration_s: int = 600,
+    dialog_provider: str = "yandex_realtime",
+    dialog_max_turns: int = 10,
 ):
     d = client.post(
         "/api/v1/admin/dialog-models",
         json={
             "name": "D",
-            "provider": "yandex_realtime",
+            "provider": dialog_provider,
             "voice": "filipp",
             "role_prompt": "role",
             "question_bank": [{"id": "q1", "text": "Q"}],
-            "max_turns": 10,
+            "max_turns": dialog_max_turns,
             "max_duration_s": 600,
         },
         headers=headers,
