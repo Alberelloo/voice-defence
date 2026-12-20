@@ -1,0 +1,21 @@
+# secrets
+.env
+.env.*
+!.env.example
+
+# python
+__pycache__/
+*.pyc
+.venv/
+venv/
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+
+# data / audio (никогда в git)
+data/
+artifacts/
+*.wav
+*.mp3
+*.ogg
+*.opus
