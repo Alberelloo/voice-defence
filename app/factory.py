@@ -13,6 +13,7 @@ from app.routers import (
     admin_audit,
     admin_auth,
     admin_dialog_models,
+    admin_links,
     admin_pipelines,
     admin_verifier_models,
 )
@@ -61,6 +62,7 @@ def create_app(settings: Settings | None = None, object_store: ObjectStore | Non
     app.include_router(admin_dialog_models.router)
     app.include_router(admin_verifier_models.router)
     app.include_router(admin_pipelines.router)
+    app.include_router(admin_links.router)
 
     @app.get("/healthz")
     def healthz():
