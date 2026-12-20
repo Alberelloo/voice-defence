@@ -1,12 +1,16 @@
 from __future__ import annotations
 
 from fastapi import FastAPI
+from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse
 from sqlalchemy import text
 
 from app.config import Settings, get_settings
-from app.db import engine, check_db
+from app.db import SessionLocal, check_db, engine
+from app.errors import ApiError, api_error_handler
 from app.object_store import MinioObjectStore, ObjectStore
+from app.routers import admin_auth
+from app.security import seed_admin
 
 
 def create_app(settings: Settings | None = None, object_store: ObjectStore | None = None) -> FastAPI:
@@ -29,9 +33,24 @@ def create_app(settings: Settings | None = None, object_store: ObjectStore | Non
             "Database is unavailable at startup. Проверьте DATABASE_URL и доступность PostgreSQL."
         ) from exc
 
+    # T02: сидирование админа из env, если его ещё нет.
+    with SessionLocal() as db:
+        seed_admin(db, settings)
+
     app = FastAPI(title="Voice Defence", version="0.1.0")
     app.state.settings = settings
     app.state.object_store = object_store
+
+    app.add_exception_handler(ApiError, api_error_handler)
+
+    @app.exception_handler(RequestValidationError)
+    async def validation_error_handler(request, exc):  # noqa: ANN001
+        return JSONResponse(
+            status_code=422,
+            content={"error": {"code": "validation_error", "message": "Invalid request payload"}},
+        )
+
+    app.include_router(admin_auth.router)
 
     @app.get("/healthz")
     def healthz():

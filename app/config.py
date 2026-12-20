@@ -9,9 +9,9 @@ class Settings(BaseSettings):
     model_config = SettingsConfigDict(env_file=".env", env_file_encoding="utf-8", extra="ignore")
 
     database_url: str
-    jwt_secret: str = ""
-    admin_email: str = ""
-    admin_password: str = ""
+    jwt_secret: str
+    admin_email: str
+    admin_password: str
 
     s3_endpoint: str
     s3_access_key: str
