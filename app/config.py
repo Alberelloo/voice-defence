@@ -17,6 +17,8 @@ class Settings(BaseSettings):
     s3_access_key: str
     s3_secret_key: str
     s3_bucket: str
+    object_store_backend: str = "minio"
+    local_object_store_path: str = "data/objects"
 
     yandex_api_key: str = ""
     yandex_folder_id: str = ""

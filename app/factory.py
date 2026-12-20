@@ -10,7 +10,7 @@ from app.config import Settings, get_settings
 from app.cost import parse_cost_rates
 from app.db import SessionLocal, check_db, engine
 from app.errors import ApiError, api_error_handler
-from app.object_store import MinioObjectStore, ObjectStore
+from app.object_store import LocalObjectStore, MinioObjectStore, ObjectStore
 from app.rate_limit import SlidingWindowLimiter
 from app.routers import (
     admin_audit,
@@ -43,12 +43,15 @@ def create_app(
     parse_cost_rates(settings)  # невалидный COST_RATES — ошибка на старте
 
     if object_store is None:
-        object_store = MinioObjectStore(
-            settings.s3_endpoint,
-            settings.s3_access_key,
-            settings.s3_secret_key,
-            settings.s3_bucket,
-        )
+        if settings.object_store_backend.lower() == "local":
+            object_store = LocalObjectStore(settings.local_object_store_path)
+        else:
+            object_store = MinioObjectStore(
+                settings.s3_endpoint,
+                settings.s3_access_key,
+                settings.s3_secret_key,
+                settings.s3_bucket,
+            )
 
     # Требование T01: при недоступной БД на старте — падаем с понятной ошибкой.
     try:

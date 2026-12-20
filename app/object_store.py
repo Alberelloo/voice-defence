@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from abc import ABC, abstractmethod
+from pathlib import Path
 from typing import Dict
 
 import boto3
@@ -68,6 +69,39 @@ class MinioObjectStore(ObjectStore):
             return True
         except Exception:
             return False
+
+
+class LocalObjectStore(ObjectStore):
+    """Локальное файловое хранилище для демо/разработки без MinIO."""
+
+    def __init__(self, root: str | Path = "data/objects") -> None:
+        self.root = Path(root).resolve()
+        self.root.mkdir(parents=True, exist_ok=True)
+
+    def _path(self, key: str) -> Path:
+        path = (self.root / key).resolve()
+        if path != self.root and self.root not in path.parents:
+            raise ValueError("invalid object key")
+        return path
+
+    def put(self, key: str, data: bytes, content_type: str = "application/octet-stream") -> None:
+        path = self._path(key)
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_bytes(data)
+
+    def get(self, key: str) -> bytes:
+        return self._path(key).read_bytes()
+
+    def delete(self, key: str) -> None:
+        path = self._path(key)
+        if path.exists():
+            path.unlink()
+
+    def exists(self, key: str) -> bool:
+        return self._path(key).is_file()
+
+    def health(self) -> bool:
+        return True
 
 
 class InMemoryObjectStore(ObjectStore):
