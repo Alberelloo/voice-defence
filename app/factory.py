@@ -21,6 +21,7 @@ from app.routers import (
     admin_metrics,
     admin_pipelines,
     admin_sessions,
+    admin_settings,
     admin_verifier_models,
     pages,
     student,
@@ -133,6 +134,7 @@ def create_app(
     app.include_router(admin_sessions.router)
     app.include_router(admin_export.router)
     app.include_router(admin_metrics.router)
+    app.include_router(admin_settings.router)
     app.include_router(pages.router)
     app.mount("/static", StaticFiles(directory=str(STATIC_DIR)), name="static")
 

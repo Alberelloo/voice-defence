@@ -29,7 +29,13 @@ class DialogModelIn(BaseModel):
     role_prompt: str = ""
     question_bank: list[QuestionItem] = Field(default_factory=list)
     probing_instructions: str = ""
-    turn_detection: dict = Field(default_factory=lambda: {"silence_duration_ms": 800, "threshold": 0.5})
+    turn_detection: dict = Field(
+        default_factory=lambda: {
+            "type": "server_vad",
+            "silence_duration_ms": 1800,
+            "threshold": 0.5,
+        }
+    )
     file_access: bool = True
     max_turns: int = Field(default=20, gt=0)
     max_duration_s: int = Field(default=900, gt=0)

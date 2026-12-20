@@ -139,6 +139,8 @@ def test_audio_endpoints(env):
     r = client.get(f"/api/v1/admin/sessions/{sid}/user-audio", headers=headers)
     assert r.status_code == 200
     assert r.content == b"USERAUDIO"
+    card = client.get(f"/api/v1/admin/sessions/{sid}", headers=headers).json()
+    assert card["has_user_audio"] is True
     r2 = client.get(f"/api/v1/admin/turns/{t2}/audio", headers=headers)
     assert r2.status_code == 200
     assert r2.content == b"TURNAUDIO"

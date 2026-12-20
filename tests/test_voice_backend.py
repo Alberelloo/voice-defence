@@ -148,6 +148,38 @@ def test_events_normalization():
     asyncio.run(run())
 
 
+def test_stale_response_events_ignored_after_new_response_created():
+    async def run():
+        old_audio = base64.b64encode(b"OLD").decode()
+        new_audio = base64.b64encode(b"NEW").decode()
+        incoming = [
+            {"type": "session.updated"},
+            {"type": "response.created", "response": {"id": "r1"}},
+            {"type": "response.created", "response": {"id": "r2"}},
+            {"type": "response.output_audio_transcript.done", "response_id": "r1", "transcript": "old"},
+            {"type": "response.output_audio.delta", "response_id": "r1", "delta": old_audio},
+            {"type": "response.done", "response": {"id": "r1"}},
+            {"type": "response.output_audio.delta", "response_id": "r2", "delta": new_audio},
+            {"type": "response.output_audio_transcript.done", "response_id": "r2", "transcript": "new"},
+            {"type": "response.done", "response": {"id": "r2"}},
+        ]
+        transport = FakeTransport(incoming)
+        backend = YandexRealtimeBackend(url="wss://test", transport=transport)
+        await backend.connect(_config())
+        events = [e async for e in backend.events()]
+
+        starts = [e.seq for e in events if e.type == "agent_turn_start"]
+        ends = [e.seq for e in events if e.type == "agent_turn_end"]
+        final_texts = [e.text for e in events if e.type == "agent_text" and e.final]
+        audio = [e.data for e in events if e.type == "agent_audio"]
+        assert starts == [1, 2]
+        assert ends == [2]
+        assert final_texts == ["new"]
+        assert audio == [b"NEW"]
+
+    asyncio.run(run())
+
+
 def test_interrupt_before_ready_is_noop_and_after_ready_sends_truncate():
     async def run():
         transport = FakeTransport([{"type": "session.updated"}])

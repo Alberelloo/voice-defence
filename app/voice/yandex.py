@@ -28,6 +28,7 @@ class YandexRealtimeBackend(VoiceBackend):
         self._turn_seq = 0
         self._agent_speaking = False
         self._current_item_id: str | None = None
+        self._current_response_id: str | None = None
         self._seen_audio_output = False
 
     @staticmethod
@@ -47,7 +48,7 @@ class YandexRealtimeBackend(VoiceBackend):
         return "\n\n".join(p for p in parts if p)
 
     def _session_payload(self, config: SessionConfig) -> dict:
-        turn_detection = {"type": "server_vad"}
+        turn_detection = {"type": "server_vad", "silence_duration_ms": 1800}
         turn_detection.update(config.turn_detection or {})
         instructions = self._build_instructions(config)
         if config.language:
@@ -150,6 +151,13 @@ class YandexRealtimeBackend(VoiceBackend):
 
     def _normalize(self, raw: dict) -> list[Event]:
         event_type = raw.get("type", "")
+        response_id = raw.get("response_id") or (raw.get("response") or {}).get("id")
+        if event_type == "response.created":
+            if response_id:
+                self._current_response_id = response_id
+        elif event_type.startswith("response.") and response_id and self._current_response_id:
+            if response_id != self._current_response_id:
+                return []
         if event_type == "session.created":
             session = raw.get("session") or {}
             return [Event(type="session_created", provider_session_id=session.get("id"))]

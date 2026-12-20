@@ -90,6 +90,7 @@ def _serialize_session_card(db: OrmSession, session: Session) -> dict:
         "started_at": _iso(session.started_at),
         "ended_at": _iso(session.ended_at),
         "created_at": _iso(session.created_at),
+        "has_user_audio": bool(session.user_audio_storage_key),
         "turns": [
             {
                 "id": t.id,

@@ -150,6 +150,18 @@ def test_metrics_endpoint():
     assert entry["cost"] >= 3.5
 
 
+def test_admin_llm_providers_endpoint():
+    app = create_app(settings=get_settings(), object_store=InMemoryObjectStore())
+    client = TestClient(app)
+    headers = admin_headers(client)
+    r = client.get("/api/v1/admin/llm-providers", headers=headers)
+    assert r.status_code == 200
+    providers = r.json()["providers"]
+    assert "test" in providers
+    assert "api_key" not in r.text
+    assert client.get("/api/v1/admin/llm-providers").status_code == 401
+
+
 def test_log_event_structured_without_secrets(caplog):
     with caplog.at_level(logging.INFO, logger="voice_defence"):
         log_event("test.event", session_id="s1", provider="yandex_realtime")
