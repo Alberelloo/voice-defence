@@ -78,8 +78,8 @@
 - FR-8.2. Валидация: расширение ∈ `allowed_file_types`; размер файла ≤ `max_file_size_bytes`; суммарно ≤ `max_total_bytes`. Ошибки: `file_type_not_allowed`, `file_too_large`, `total_size_exceeded`.
 - FR-8.3. Сохранение: `ObjectStore.put("files/{link_id}/{file_id}", ...)`, в БД `submission_files` (name, kind, size_bytes, sha256, storage_key, extracted_text).
 - FR-8.4. `sha256` — hex-строка (64 символа).
-- FR-8.5. `kind` из расширения: `txt/md`→`text`, `json/log/csv`→`data`, `py`→`code`, `ipynb`→`notebook`, иначе `other`.
-- FR-8.6. Извлечение текста: `.txt/.md/.csv/.log/.py/.json` — как есть (utf-8, при ошибке декодирования — `errors="replace"`); `.ipynb` — читать как JSON, извлечь `source` (код) и `text/plain`-выводы ячеек (без base64-картинок), склеить. Лимит `extracted_text` на файл 200 000 символов, при обрезке в конец добавить `\n...[truncated]`.
+- FR-8.5. `kind` из расширения: `txt/md`→`text`, `json/log/csv`→`data`, `py`→`code`, `ipynb`→`notebook`, `pdf/docx`→`document`, иначе `other`.
+- FR-8.6. Извлечение текста: `.txt/.md/.csv/.log/.py/.json` — как есть (utf-8, при ошибке декодирования — `errors="replace"`); `.ipynb` — читать как JSON, извлечь `source` (код) и `text/plain`-выводы ячеек (без base64-картинок), склеить; `.pdf` — через `pypdf`; `.docx` — через `python-docx`. Лимит `extracted_text` на файл 200 000 символов, при обрезке в конец добавить `\n...[truncated]`.
 - FR-8.7. `GET /api/v1/student/{token}/files` → список своих файлов (метаданные + `extracted_text`).
 - FR-8.8. `DELETE /api/v1/student/{token}/files/{file_id}` — только когда `status ∈ {created, opened}`; удаляет из ObjectStore и БД.
 - FR-8.9. Число файлов на ссылку ≤ `max_files` (из `config_snapshot.pipeline.max_files`, default 20); превышение → 409 `limit_reached`.
@@ -104,6 +104,7 @@
 - Число файлов достигло `max_files` → 409 `limit_reached`.
 - Удаление несуществующего/чужого файла → 404.
 - Имя файла с путём (`../`) — санитизировать (только basename).
+- Нечитаемый/повреждённый PDF/DOCX → 422 `validation_error`.
 
 ### Тест-кейсы
 
@@ -113,6 +114,7 @@
 - [ ] GET возвращает только свои файлы (по токену).
 - [ ] DELETE до старта — ок; после `in_progress` — 409.
 - [ ] `.ipynb` битый JSON → 422.
+- [ ] `.pdf` → kind=document, `extracted_text` непустой; `.docx` → kind=document, текст извлечён.
 
 ### Инварианты
 

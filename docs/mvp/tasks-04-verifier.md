@@ -76,7 +76,7 @@
 
 **Цель.** Список/карточка сессий, просмотр транскрипта/аудио/файлов, финализация черновика.
 
-**Зависит от:** T10, T11.
+**Зависит от:** T10, T11, T16.
 
 ### Требования (FR)
 
@@ -85,6 +85,7 @@
 - FR-12.3. Аудио: `GET /api/v1/admin/sessions/{id}/user-audio` (student.wav) и `GET /api/v1/admin/turns/{turn_id}/audio` (agent.wav). 404 если нет.
 - FR-12.4. `POST /api/v1/admin/sessions/{id}/assess` — ручной re-run проверки (только если нет `finalized`): вызывает `schedule_verification`.
 - FR-12.5. `POST /api/v1/admin/assessments/{id}/finalize` — финализация. Тело опционально: если есть — заменяет `criteria_results`/`summary`/`gaps`/`recommended_followup` и ставит `status=finalized`, `finalized_by=email`, `finalized_at=now`; без тела — финализирует как есть.
+- FR-12.6. Аудит: `assess` → `write_audit(action=update, entity="assessment", entity_id=id)`; `finalize` → `write_audit(action=finalize, entity="assessment", entity_id=id)`.
 
 ### Контракты (API)
 

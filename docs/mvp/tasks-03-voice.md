@@ -93,7 +93,7 @@ class SessionConfig:
 - FR-10.8. Текстовый ввод: `text` → создать `turns(role=student, text)`, `backend.send_text(text)`.
 - FR-10.9. Лимиты: достигнут `max_turns` (число student-реплик) → close `4002`, завершить сессию; `max_duration_s` → завершить как `completed`.
 - FR-10.10. Завершение: `finish` → записать `user.wav`, `ended_at`, `status=completed`, `link.status=completed`, отправить `finished`, close `1000`. Затем вызвать `schedule_verification(session_id)` (идемпотентно, см. T11).
-- FR-10.11. Обрыв: клиент закрыл WS без `finish` → `status=failed`, `error="client_disconnected"`; провайдерская ошибка → одна попытка переподключения, при неудаче `status=failed`, `error="provider_error"`, close `4001`.
+- FR-10.11. Обрыв клиента без `finish`: сессия остаётся `in_progress` в grace-окне 60 с; повторное подключение с тем же токеном возобновляет её (server отправляет `session_created` и продолжает). По истечении окна: есть ≥1 student-реплика → `completed` (+`schedule_verification`), иначе `failed` (`client_disconnected`). Провайдерская ошибка → 1 ретрай, при неудаче `failed` (`provider_error`), close `4001`.
 - FR-10.12. `usage`-события суммируются в `sessions.usage_cost` (поля input_tokens/output_tokens/audio_in_s/audio_out_s; cost=0 на этом этапе).
 
 ### Контракты (WS)
@@ -110,6 +110,7 @@ class SessionConfig:
 - Пустая сессия (ни одной student-реплики) + `finish` → `completed`, но проверка не запускается (см. T11).
 - `user_transcript` final=false — не создавать turn (только стримить в клиент).
 - Два `finish` подряд — второй no-op (идемпотентность).
+- Обрыв без `finish` → сессия в `in_progress`; reconnect тем же токеном в течение 60 с → resume (не создаёт новую сессию); после 60 с — финализация по правилу FR-10.11.
 
 ### Тест-кейсы (fake-`VoiceBackend`, TestClient WS)
 
@@ -121,7 +122,8 @@ class SessionConfig:
 - [ ] text создаёт student-turn и зовёт send_text.
 - [ ] max_turns → close 4002 и завершение.
 - [ ] finish → completed, link=completed, `finished`.
-- [ ] обрыв без finish → failed с `client_disconnected`.
+- [ ] обрыв без finish → сессия `in_progress`; reconnect тем же токеном до истечения окна → resume (тот же session_id).
+- [ ] обрыв без finish + истечение 60 с (fake-таймер) → с репликой `completed`, без реплик `failed`.
 - [ ] qwen provider → `not_implemented`, close 4001.
 - [ ] завершённая ссылка не стартует новую сессию.
 

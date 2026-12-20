@@ -165,6 +165,14 @@ jobs(
   last_error text, created_at, locked_at
 )
 -- type ∈ ('verifier'); status ∈ ('pending','running','done','failed')
+
+audit_logs(
+  id, actor text, action text, entity text, entity_id text,
+  meta jsonb, created_at
+)
+-- action ∈ ('create','update','revoke','finalize','generate','login');
+-- entity ∈ ('dialog_model','verifier_model','pipeline','link','assessment');
+-- actor = email админа; meta — доп. детали (например, число ссылок).
 ```
 
 **Правило версий:** `version` увеличивается на 1 при каждом обновлении сущности (сервером, атомарно). История старых ревизий в MVP не хранится. `pipelines.dialog_config`/`verifier_config` — снапшот на момент создания/перепривязки пайплайна; `links.config_snapshot` — снапшот на момент генерации ссылки.
@@ -273,6 +281,8 @@ MVP реализует только `YandexRealtimeBackend` (T09). `QwenOmniBack
 - IN-6. `version` моделей увеличивается ровно на 1 за один PUT; удаление — soft (не реализуем в MVP: нет удаления, только `status=archived` для пайплайна).
 - IN-7. Числа/оценки проверяющая модель не выводит как истину — она пишет черновик; `finalized` только после действия человека.
 - IN-8. Повторный запуск проверки по завершённой сессии создаёт новый `jobs` (или обновляет существующий `pending`), но не дублирует `assessments` (idempotency по `session_id`).
+- IN-9. Каждое мутирующее действие админа (create/update модели и пайплайна, generate/revoke ссылки, finalize оценки) пишет строку в `audit_logs` с actor=email.
+- IN-10. При обрыве WS-соединения сессия остаётся `in_progress` в grace-окне (60 с) и допускает resume; по истечении окна финализируется.
 
 ---
 
@@ -282,27 +292,28 @@ MVP реализует только `YandexRealtimeBackend` (T09). `QwenOmniBack
 |---|---|---|---|
 | T01 | Скаффолд, БД, миграции, конфиг, health | — | [tasks-01-admin.md](tasks-01-admin.md) |
 | T02 | Аутентификация админки (JWT) | T01 | tasks-01-admin.md |
-| T03 | DialogModel CRUD + версия | T01 | tasks-01-admin.md |
-| T04 | VerifierModel CRUD + версия | T01 | tasks-01-admin.md |
-| T05 | Pipeline CRUD + снапшот моделей | T03,T04 | tasks-01-admin.md |
-| T06 | Генерация/отзыв ссылок | T05 | tasks-01-admin.md |
+| T16 | Аудит действий администратора | T02 | tasks-01-admin.md |
+| T03 | DialogModel CRUD + версия | T01,T16 | tasks-01-admin.md |
+| T04 | VerifierModel CRUD + версия | T01,T16 | tasks-01-admin.md |
+| T05 | Pipeline CRUD + снапшот моделей | T03,T04,T16 | tasks-01-admin.md |
+| T06 | Генерация/отзыв ссылок | T05,T16 | tasks-01-admin.md |
 | T07 | Страница студента (мета + согласие) | T06 | [tasks-02-student.md](tasks-02-student.md) |
 | T08 | Загрузка файлов + извлечение текста | T06,T07 | tasks-02-student.md |
 | T09 | VoiceBackend + Yandex-адаптер | T01 | [tasks-03-voice.md](tasks-03-voice.md) |
 | T10 | WS-сессия диалога + реплики/аудио | T07,T08,T09 | tasks-03-voice.md |
 | T11 | Воркер проверки (пакет → LLM → draft) | T04,T05,T10 | [tasks-04-verifier.md](tasks-04-verifier.md) |
-| T12 | Админка сессий и финализация | T10,T11 | tasks-04-verifier.md |
+| T12 | Админка сессий и финализация | T10,T11,T16 | tasks-04-verifier.md |
 | T13 | Экспорт пакета сессии | T10,T11 | tasks-04-verifier.md |
 | T14 | Наблюдаемость и стоимость сессии | T10,T11 | [tasks-05-observability.md](tasks-05-observability.md) |
 | T15 | Qwen-адаптер (следующий этап, не MVP) | T09,T10 | tasks-05-observability.md |
 
-**Порядок:** T01 → {T02,T03,T04,T09} → T05 → T06 → {T07,T08} → T10 → T11 → {T12,T13,T14}. T15 — после MVP.
+**Порядок:** T01 → T02 → T16 → {T03,T04,T09} → T05 → T06 → {T07,T08} → T10 → T11 → {T12,T13,T14}. T15 — после MVP.
 
 ---
 
 ## 13. Definition of Done (для всего MVP)
 
-1. T01–T14 выполнены; тесты каждой задачи зелёные.
+1. T01–T14 и T16 выполнены; тесты каждой задачи зелёные.
 2. Сквозной сценарий работает: admin создаёт модели и пайплайн → генерирует ссылку → студент загружает файлы и проходит голосовую защиту (Yandex) → сервер сохраняет транскрипт/аудио → воркер выдаёт черновик → admin финализирует → экспорт скачивается.
 3. Ключи не утекают; данные студента не в git; чужие сессии недоступны.
 4. Запуск одной командой (см. T01); `.env.example` заполнен документацией.

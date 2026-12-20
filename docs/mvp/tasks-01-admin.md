@@ -112,6 +112,7 @@
 - FR-3.3. `PUT /{id}` обновляет и `version += 1` (атомарно).
 - FR-3.4. Валидация полей (см. контракты). `provider` ∈ {`yandex_realtime`,`qwen_omni_realtime`}.
 - FR-3.5. `question_bank` — массив `{id,text}`, `id` уникальны; `probing_instructions` — свободный текст; `turn_detection` — jsonb (default из README §3); `max_turns>0`, `max_duration_s>0`.
+- FR-3.6. Каждое create/update пишет аудит: `write_audit(action=create|update, entity="dialog_model", entity_id=id)` (helper из T16).
 
 ### Контракты (API)
 
@@ -177,6 +178,7 @@
 - FR-4.2. `provider` должен быть ключом в `LLM_PROVIDERS` (README §4); иначе 422.
 - FR-4.3. `criteria` — массив `{id,label,levels:[{level:int,description}]}`; `id` уникальны; `level` целые ≥0; есть хотя бы один уровень.
 - FR-4.4. `reference_materials` — текст; `output_schema` — опциональный jsonb (в MVP игнорируется проверкой, но хранится).
+- FR-4.5. Каждое create/update пишет аудит: `write_audit(action=create|update, entity="verifier_model", entity_id=id)`.
 
 ### Контракты (API)
 
@@ -231,7 +233,8 @@
 - FR-5.2. `GET list`, `GET /{id}`, `PUT /{id}`.
 - FR-5.3. PUT меняет параметры; если `dialog_model_id`/`verifier_model_id` изменились — повторно замораживает конфиги от новых моделей.
 - FR-5.4. `status` ∈ {`draft`,`active`,`archived`}; переходы: `draft→active`, `active→archived`, `draft→archived`. Переход из `archived` запрещён.
-- FR-5.5. `allowed_file_types` — массив расширений без точки (`["txt","md","json","csv","py","ipynb","log"]`); `max_file_size_bytes>0`, `max_total_bytes>=max_file_size_bytes`, `default_duration_s>0`, `max_files>0`.
+- FR-5.5. `allowed_file_types` — массив расширений без точки (`["txt","md","json","csv","py","ipynb","log","pdf","docx"]`); `max_file_size_bytes>0`, `max_total_bytes>=max_file_size_bytes`, `default_duration_s>0`, `max_files>0`.
+- FR-5.6. Каждое create/update пишет аудит: `write_audit(action=create|update, entity="pipeline", entity_id=id)`.
 
 ### Контракты (API)
 
@@ -240,7 +243,7 @@
   "name": "str",
   "dialog_model_id": "uuid",
   "verifier_model_id": "uuid",
-  "allowed_file_types": ["txt","md","json","csv","py","ipynb","log"],
+  "allowed_file_types": ["txt","md","json","csv","py","ipynb","log","pdf","docx"],
   "max_file_size_bytes": 10000000,
   "max_total_bytes": 50000000,
   "max_files": 20,
@@ -291,7 +294,8 @@
 - FR-6.3. Ответ содержит **полный токен** (в поле `url`) ровно один раз; последующие GET списка токен не возвращают.
 - FR-6.4. `GET /api/v1/admin/pipelines/{pipeline_id}/links` (пагинация, без токена).
 - FR-6.5. `POST /api/v1/admin/links/{id}/revoke` → `status=revoked`. Разрешено только из `created`/`opened`; `completed`/`revoked`/`expired` → 409 conflict.
-- FR-6.6. `config_snapshot` на ссылке = `{dialog_config, verifier_config, pipeline:{allowed_file_types, max_file_size_bytes, max_total_bytes, default_duration_s, consent_text}}` на момент генерации.
+- FR-6.6. `config_snapshot` на ссылке = `{dialog_config, verifier_config, pipeline:{allowed_file_types, max_file_size_bytes, max_total_bytes, max_files, default_duration_s, consent_text}}` на момент генерации.
+- FR-6.7. generate/revoke пишут аудит: `write_audit(action=generate|revoke, entity="link", entity_id=link_id, meta={count: N})`.
 
 ### Контракты (API)
 
@@ -329,4 +333,44 @@
 
 ### DoD
 
-- [ ] FR-6.1–6.6; тесты зелёные.
+- [ ] FR-6.1–6.7; тесты зелёные.
+
+---
+
+## T16 — Аудит действий администратора
+
+**Цель.** Полный журнал мутирующих действий админа (append-only).
+
+**Зависит от:** T02.
+
+### Требования (FR)
+
+- FR-16.1. Таблица `audit_logs` (README §5); helper `write_audit(action, entity, entity_id, actor_email, meta=None)` пишет строку с `created_at`.
+- FR-16.2. `actor` = `email` из JWT текущего админа.
+- FR-16.3. `GET /api/v1/admin/audit?entity=&action=&limit=&offset=` → пагинированный список (свежие сверху).
+- FR-16.4. T03–T06 и T12 обязаны вызывать `write_audit` (action/entity зафиксированы в их FR).
+
+### Контракты (API)
+
+`GET /api/v1/admin/audit` → `{"items":[{"id":"uuid","actor":"...","action":"create","entity":"dialog_model","entity_id":"...","meta":{},"created_at":"..."}],"total":N}`.
+
+### Корнер-кейсы
+
+- Записи аудита не редактируются и не удаляются (только append).
+- `meta` необязателен; при отсутствии сериализуется как `{}`.
+- Чтение (GET) и студенческие ручки аудит не пишут.
+
+### Тест-кейсы
+
+- [ ] create диалоговой модели → строка `entity=dialog_model`, `action=create`, `actor=email`.
+- [ ] finalize оценки (T12) → `entity=assessment`, `action=finalize`.
+- [ ] GET /admin/audit с фильтром `entity` и пагинацией.
+- [ ] GET-запрос не создаёт запись аудита.
+
+### Инварианты
+
+- IN-16.1. `audit_logs` append-only.
+
+### DoD
+
+- [ ] FR-16.1–16.4; тесты зелёные.
