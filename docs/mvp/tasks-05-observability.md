@@ -20,11 +20,11 @@
 {
   "sessions_total": 10, "sessions_completed": 7, "sessions_failed": 3,
   "duration_total_s": 5400, "cost_total": 12.5, "cost_currency": "RUB",
-  "cost_by_pipeline": {"<pipeline_id>": {"sessions": 4, "cost": 6.2, "cost_avg": 1.55}}
+  "cost_by_pipeline": {"<pipeline_id>": {"sessions": 4, "cost": 6.2, "cost_avg": 1.55, "dialog_cost": 5.8, "verifier_cost": 0.4}}
 }
 ```
 - FR-14.5. Ошибки провайдера/LLM логируются с `session_id` и `error`.
-- FR-14.6. `GET /api/v1/admin/costs` → `200`: итог в рублях и группы по пайплайнам (`cost_total`, `cost_avg`, `sessions_count`) с разбивкой `items` по сессиям (`dialog_cost`, `verifier_cost`, `total_cost`, `student_label`, `status`, `duration_s`).
+- FR-14.6. `GET /api/v1/admin/costs` → `200`: итог в рублях и группы по пайплайнам (`cost_total`, `cost_avg`, `sessions_count`, `dialog_cost_total`, `verifier_cost_total`, `dialog_model_name`, `verifier_model_name`) с разбивкой `items` по сессиям (`dialog_cost`, `verifier_cost`, `total_cost`, `dialog_model_name`, `verifier_model_name`, `student_label`, `status`, `duration_s`).
 
 ### Корнер-кейсы
 

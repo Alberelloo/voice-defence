@@ -16,6 +16,11 @@ def _duration_s(session: Session) -> float:
     return float(session.user_audio_duration_s or 0.0)
 
 
+def _model_name(snapshot: dict, key: str) -> str:
+    cfg = (snapshot or {}).get(key) or {}
+    return str(cfg.get("name") or "")
+
+
 @router.get("/metrics")
 def metrics(
     db: OrmSession = Depends(get_db),
@@ -27,12 +32,18 @@ def metrics(
     cost_total = 0.0
     for s in sessions:
         duration = _duration_s(s)
-        cost = session_cost_breakdown(s.usage_cost)["total_cost"]
+        breakdown = session_cost_breakdown(s.usage_cost)
+        cost = breakdown["total_cost"]
         duration_total += duration
         cost_total += cost
-        entry = by_pipeline.setdefault(str(s.pipeline_id), {"sessions": 0, "cost": 0.0})
+        entry = by_pipeline.setdefault(
+            str(s.pipeline_id),
+            {"sessions": 0, "cost": 0.0, "dialog_cost": 0.0, "verifier_cost": 0.0},
+        )
         entry["sessions"] += 1
         entry["cost"] = round(entry["cost"] + cost, 6)
+        entry["dialog_cost"] = round(entry["dialog_cost"] + breakdown["dialog_cost"], 6)
+        entry["verifier_cost"] = round(entry["verifier_cost"] + breakdown["verifier_cost"], 6)
         entry["cost_avg"] = round(entry["cost"] / max(1, entry["sessions"]), 6)
     return {
         "sessions_total": len(sessions),
@@ -63,6 +74,10 @@ def costs(
             "sessions_count": 0,
             "cost_total": 0.0,
             "cost_avg": 0.0,
+            "dialog_cost_total": 0.0,
+            "verifier_cost_total": 0.0,
+            "dialog_model_name": str((pipeline.dialog_config or {}).get("name") or ""),
+            "verifier_model_name": str((pipeline.verifier_config or {}).get("name") or ""),
             "duration_total_s": 0.0,
             "items": [],
         }
@@ -81,14 +96,23 @@ def costs(
                     "sessions_count": 0,
                     "cost_total": 0.0,
                     "cost_avg": 0.0,
+                    "dialog_cost_total": 0.0,
+                    "verifier_cost_total": 0.0,
+                    "dialog_model_name": "",
+                    "verifier_model_name": "",
                     "duration_total_s": 0.0,
                     "items": [],
                 },
             )
         link = links.get(session.link_id)
         duration = _duration_s(session)
+        snapshot = session.config_snapshot or {}
+        dialog_model_name = _model_name(snapshot, "dialog_config") or group.get("dialog_model_name", "")
+        verifier_model_name = _model_name(snapshot, "verifier_config") or group.get("verifier_model_name", "")
         group["sessions_count"] += 1
         group["cost_total"] = round(group["cost_total"] + breakdown["total_cost"], 6)
+        group["dialog_cost_total"] = round(group["dialog_cost_total"] + breakdown["dialog_cost"], 6)
+        group["verifier_cost_total"] = round(group["verifier_cost_total"] + breakdown["verifier_cost"], 6)
         group["duration_total_s"] = round(group["duration_total_s"] + duration, 3)
         group["items"].append(
             {
@@ -100,6 +124,8 @@ def costs(
                 "dialog_cost": breakdown["dialog_cost"],
                 "verifier_cost": breakdown["verifier_cost"],
                 "total_cost": breakdown["total_cost"],
+                "dialog_model_name": dialog_model_name,
+                "verifier_model_name": verifier_model_name,
                 "verifier_provider": (session.usage_cost or {}).get("verifier_provider"),
                 "verifier_model": (session.usage_cost or {}).get("verifier_model"),
             }
@@ -108,6 +134,8 @@ def costs(
     result = []
     for group in groups.values():
         group["cost_total"] = round(group["cost_total"], 6)
+        group["dialog_cost_total"] = round(group["dialog_cost_total"], 6)
+        group["verifier_cost_total"] = round(group["verifier_cost_total"], 6)
         group["cost_avg"] = (
             round(group["cost_total"] / group["sessions_count"], 6)
             if group["sessions_count"]

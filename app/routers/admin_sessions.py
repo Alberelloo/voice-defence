@@ -76,6 +76,9 @@ def _serialize_session_card(db: OrmSession, session: Session) -> dict:
     )
     assessment = db.query(Assessment).filter(Assessment.session_id == session.id).first()
     cost = session_cost_breakdown(session.usage_cost)
+    snapshot = session.config_snapshot or {}
+    dialog_model_name = str((snapshot.get("dialog_config") or {}).get("name") or "")
+    verifier_model_name = str((snapshot.get("verifier_config") or {}).get("name") or "")
     return {
         "id": session.id,
         "link_id": session.link_id,
@@ -91,6 +94,8 @@ def _serialize_session_card(db: OrmSession, session: Session) -> dict:
         "dialog_cost": cost["dialog_cost"],
         "verifier_cost": cost["verifier_cost"],
         "total_cost": cost["total_cost"],
+        "dialog_model_name": dialog_model_name,
+        "verifier_model_name": verifier_model_name,
         "currency": "RUB",
         "pause_total_s": session.pause_total_s,
         "pause_count": session.pause_count,

@@ -127,9 +127,12 @@ def export_session(
             )
 
         cost = session_cost_breakdown(session.usage_cost)
+        snapshot = session.config_snapshot or {}
         meta = {
             "session": {
                 "id": session.id,
+                "dialog_model_name": (snapshot.get("dialog_config") or {}).get("name") or "",
+                "verifier_model_name": (snapshot.get("verifier_config") or {}).get("name") or "",
                 "link_id": session.link_id,
                 "pipeline_id": session.pipeline_id,
                 "status": session.status,

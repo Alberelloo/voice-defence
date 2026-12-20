@@ -190,10 +190,16 @@ def test_costs_endpoint_includes_pipeline_total_and_session_breakdown():
     assert group["sessions_count"] >= 2
     assert group["cost_total"] >= 4.25
     assert group["cost_avg"] > 0
+    assert group["dialog_model_name"] == "D"
+    assert group["verifier_model_name"] == "V"
+    assert group["dialog_cost_total"] == pytest.approx(3.5)
+    assert group["verifier_cost_total"] == pytest.approx(0.75)
     assert sum(item["total_cost"] for item in group["items"]) == pytest.approx(group["cost_total"])
     item = next(i for i in group["items"] if i["dialog_cost"] == 1.5)
     assert item["verifier_cost"] == 0.25
     assert item["total_cost"] == 1.75
+    assert item["dialog_model_name"] == "D"
+    assert item["verifier_model_name"] == "V"
 
 
 def test_admin_llm_providers_endpoint():

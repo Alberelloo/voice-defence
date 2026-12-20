@@ -231,6 +231,10 @@ tr.clickable:hover td { background: #fafbff; }
 .bar-list { display: grid; gap: 12px; }
 .bar-row { display: grid; gap: 5px; }
 .bar-foot { display: flex; align-items: center; justify-content: space-between; gap: 8px; flex-wrap: wrap; }
+.cost-model-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; margin: 0 0 12px; }
+.cost-model-card { display: flex; flex-direction: column; gap: 4px; border: 1px solid var(--line); border-radius: 14px; padding: 10px 12px; background: #fafbff; }
+.cost-model-card strong { font-size: .95rem; }
+.cost-value { font-weight: 800; color: var(--primary); }
 .bar-foot .small-btn { padding: 4px 9px; }
 .bar-label { display: flex; justify-content: space-between; gap: 10px; font-size: .86rem; }
 .bar-label strong { font-weight: 700; }
@@ -341,6 +345,7 @@ dialog.modal::backdrop { background: rgba(15, 23, 42, .5); backdrop-filter: blur
   .form-grid { grid-template-columns: 1fr; }
   .intro-step-row { grid-template-columns: 1fr; }
   .intro-step-row .remove-intro-step { margin-top: 0; }
+  .cost-model-grid { grid-template-columns: 1fr; }
   .stats-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
   .page-actions { align-items: flex-start; }
   .editor-row { grid-template-columns: 1fr; }

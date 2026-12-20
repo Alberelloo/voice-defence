@@ -118,6 +118,9 @@ def test_session_card(env):
     assert [t["seq"] for t in body["turns"]] == [1, 2]
     assert len(body["files"]) >= 1
     assert body["assessment"] is None
+    assert body["dialog_model_name"] == "D"
+    assert body["verifier_model_name"] == "V"
+    assert body["currency"] == "RUB"
 
 
 def test_audio_endpoints(env):

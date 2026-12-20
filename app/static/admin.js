@@ -344,23 +344,42 @@
         <div class="stat-note">${esc(item.note)}</div>
       </div>`).join('');
 
-    const costEntries = Object.entries(m.cost_by_pipeline || {}).map(([id, value]) => ({
-      id,
-      name: pipelineName(id),
-      sessions: Number(value.sessions || 0),
-      cost: Number(value.cost || 0),
-      avg: Number(value.cost_avg || (Number(value.sessions || 0) ? value.cost / value.sessions : 0)),
-    })).sort((a, b) => b.cost - a.cost);
+    const costEntries = (costs && Array.isArray(costs.pipelines)
+      ? costs.pipelines
+          .filter((g) => Number(g.sessions_count || 0) > 0)
+          .map((g) => ({
+            id: g.pipeline_id,
+            name: g.name,
+            sessions: Number(g.sessions_count || 0),
+            cost: Number(g.cost_total || 0),
+            avg: Number(g.cost_avg || 0),
+            dialogCost: Number(g.dialog_cost_total || 0),
+            verifierCost: Number(g.verifier_cost_total || 0),
+            dialogModel: g.dialog_model_name || '',
+            verifierModel: g.verifier_model_name || '',
+          }))
+      : Object.entries(m.cost_by_pipeline || {}).map(([id, value]) => ({
+          id,
+          name: pipelineName(id),
+          sessions: Number(value.sessions || 0),
+          cost: Number(value.cost || 0),
+          avg: Number(value.cost_avg || (Number(value.sessions || 0) ? value.cost / value.sessions : 0)),
+          dialogCost: Number(value.dialog_cost || 0),
+          verifierCost: Number(value.verifier_cost || 0),
+          dialogModel: '',
+          verifierModel: '',
+        }))
+    ).sort((a, b) => b.cost - a.cost);
     if (!costEntries.length) {
       $('overview-costs').innerHTML = '<div class="empty-state">Пока нет данных о стоимости.</div>';
     } else {
       const max = Math.max(...costEntries.map((e) => e.cost), 0.0001);
       $('overview-costs').innerHTML = `<div class="bar-list">${costEntries.map((e) => `
         <div class="bar-row">
-          <div class="bar-label"><strong>${esc(e.name)}</strong><span>${e.sessions} сесс. · ${formatRub(e.cost)}</span></div>
+          <div class="bar-label"><strong>${esc(e.name)}</strong><span>${e.sessions} сесс. · ${formatRub(e.cost)} · в среднем ${formatRub(e.avg)}</span></div>
           <div class="bar-track"><div class="bar-fill" style="width:${Math.max(4, Math.round(e.cost / max * 100))}%"></div></div>
           <div class="bar-foot">
-            <span class="muted small">в среднем ${formatRub(e.avg)} за сессию</span>
+            <span class="muted small">Диалог (${esc(e.dialogModel || '—')}): ${formatRub(e.dialogCost)} · Проверка (${esc(e.verifierModel || '—')}): ${formatRub(e.verifierCost)}</span>
             <button type="button" class="ghost small-btn" data-cost-pipeline="${esc(e.id)}">Разбивка по сессиям</button>
           </div>
         </div>`).join('')}</div>`;
@@ -420,16 +439,29 @@
       <td><div class="cell-main">${esc(item.student_label || 'Без метки')}</div><div class="cell-sub">${esc(formatDateTime(item.created_at))}</div></td>
       <td>${statusBadge(item.status)}</td>
       <td>${esc(formatDuration(item.duration_s))}</td>
-      <td>${esc(formatRub(item.dialog_cost))}</td>
-      <td>${esc(formatRub(item.verifier_cost))}</td>
+      <td><div>${esc(formatRub(item.dialog_cost))}</div><div class="cell-sub">${esc(item.dialog_model_name || group.dialog_model_name || '—')}</div></td>
+      <td><div>${esc(formatRub(item.verifier_cost))}</div><div class="cell-sub">${esc(item.verifier_model_name || group.verifier_model_name || '—')}</div></td>
       <td><strong>${esc(formatRub(item.total_cost))}</strong></td>
     </tr>`).join('');
+    const modelSummary = `<div class="cost-model-grid">
+      <div class="cost-model-card">
+        <span class="muted small">Диалоговая модель</span>
+        <strong>${esc(group.dialog_model_name || '—')}</strong>
+        <span class="cost-value">${esc(formatRub(group.dialog_cost_total))}</span>
+      </div>
+      <div class="cost-model-card">
+        <span class="muted small">Проверяющая модель</span>
+        <strong>${esc(group.verifier_model_name || '—')}</strong>
+        <span class="cost-value">${esc(formatRub(group.verifier_cost_total))}</span>
+      </div>
+    </div>`;
     openModalHtml(`${modalHeader(
       `Стоимость пайплайна: ${group.name}`,
       `Итого ${formatRub(group.cost_total)} · ${group.sessions_count} сесс. · в среднем ${formatRub(group.cost_avg)}`,
     )}
       <div class="modal-body">
-        <p class="muted small">Оценка в рублях: диалог и проверяющая LLM. Тарифы задаются в COST_RATES.</p>
+        ${modelSummary}
+        <p class="muted small">Оценка в рублях: отдельно диалоговая и проверяющая модели. Тарифы задаются в COST_RATES.</p>
         ${rows
           ? `<div class="table-wrap"><table><thead><tr><th>Студент</th><th>Статус</th><th>Длительность</th><th>Диалог</th><th>Проверка</th><th>Итого</th></tr></thead><tbody>${rows}</tbody></table></div>`
           : '<div class="empty-state">У этого пайплайна пока нет сессий — стоимость 0 ₽.</div>'}
@@ -465,7 +497,9 @@
         <span class="badge">до ${esc(p.max_files)} файлов</span>
         <span class="badge">${esc(mbFromBytes(p.max_file_size_bytes))} на файл</span>
         <span class="badge">${esc(formatDuration(p.default_duration_s))} по умолчанию</span>
-        ${costInfo ? `<span class="badge">стоимость: ${esc(formatRub(costInfo.cost_total))}</span>` : ''}
+        ${costInfo ? `<span class="badge">стоимость: ${esc(formatRub(costInfo.cost_total))}</span>
+        <span class="badge" title="Диалоговая модель: ${esc(costInfo.dialog_model_name || '—')}">диалог: ${esc(formatRub(costInfo.dialog_cost_total))}</span>
+        <span class="badge" title="Проверяющая модель: ${esc(costInfo.verifier_model_name || '—')}">проверка: ${esc(formatRub(costInfo.verifier_cost_total))}</span>` : ''}
       </div>
     </article>`;
   }
@@ -1167,7 +1201,7 @@
           <span>${esc(pipelineName(card.pipeline_id))}</span>
           <span>${esc(card.provider || '—')}${card.voice ? ` · ${esc(card.voice)}` : ''}</span>
           <span>Длительность: ${esc(formatDuration(card.duration_s))}</span>
-          <span>Стоимость: ${esc(formatRub(card.total_cost != null ? card.total_cost : (card.usage_cost || {}).cost))}${Number(card.verifier_cost || 0) > 0 ? ` <span class="muted">(диалог ${esc(formatRub(card.dialog_cost))} + проверка ${esc(formatRub(card.verifier_cost))})</span>` : ''}</span>
+          <span>Стоимость: ${esc(formatRub(card.total_cost != null ? card.total_cost : (card.usage_cost || {}).cost))} <span class="muted">(диалог «${esc(card.dialog_model_name || '—')}» — ${esc(formatRub(card.dialog_cost))} + проверка «${esc(card.verifier_model_name || '—')}» — ${esc(formatRub(card.verifier_cost))})</span></span>
           ${(card.pause_count || 0) > 0 ? `<span>Пауз: ${esc(card.pause_count)} · ${esc(formatDuration(card.pause_total_s))}</span>` : ''}
           ${card.error ? `<span>Ошибка: ${esc(card.error)}</span>` : ''}
         </div>
