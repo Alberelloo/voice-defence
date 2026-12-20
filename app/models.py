@@ -92,6 +92,7 @@ class Pipeline(Base):
     max_files: Mapped[int] = mapped_column(Integer, nullable=False, default=20)
     default_duration_s: Mapped[int] = mapped_column(Integer, nullable=False, default=900)
     consent_text: Mapped[str] = mapped_column(Text, nullable=False, default="")
+    student_texts: Mapped[dict] = mapped_column(JSONB, nullable=False, default=dict)
     status: Mapped[str] = mapped_column(String(32), nullable=False, default="draft")
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=_now)
     updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=_now, onupdate=_now)

@@ -32,26 +32,26 @@
 
   <section id="completed-view" class="surface completed-view hidden">
     <div class="success-mark">✓</div>
-    <p class="eyebrow">Готово</p>
-    <h1>Защита завершена</h1>
-    <p class="lead">Ваши ответы и материалы отправлены на проверку. Спасибо!</p>
-    <p class="muted">Можно закрыть эту страницу.</p>
+    <p class="eyebrow" id="completion-eyebrow">Готово</p>
+    <h1 id="completion-title">Защита завершена</h1>
+    <p class="lead" id="completion-text">Ваши ответы и материалы отправлены на проверку. Спасибо!</p>
+    <p class="muted" id="completion-note">Можно закрыть эту страницу.</p>
   </section>
 
   <section id="wizard-view" class="hidden">
     <ol class="steps" aria-label="Этапы защиты">
-      <li data-step="1" class="step active"><span class="step-index">1</span><span>Знакомство</span></li>
-      <li data-step="2" class="step"><span class="step-index">2</span><span>Материалы</span></li>
-      <li data-step="3" class="step"><span class="step-index">3</span><span>Защита</span></li>
+      <li data-step="1" class="step active"><span class="step-index">1</span><span data-step-label="1">Знакомство</span></li>
+      <li data-step="2" class="step"><span class="step-index">2</span><span data-step-label="2">Материалы</span></li>
+      <li data-step="3" class="step"><span class="step-index">3</span><span data-step-label="3">Защита</span></li>
     </ol>
 
     <section id="step-1" class="surface step-panel">
-      <p class="eyebrow" id="step1-pipeline"></p>
-      <h1>Голосовая защита результатов</h1>
-      <p class="lead">Здравствуйте, <strong id="student-label">студент</strong>. Вам предстоит защитить результаты работы перед экзаменатором.</p>
-      <p class="muted">Ниже — коротко о том, что произойдёт. Займёт несколько минут.</p>
+      <p class="eyebrow" id="intro-eyebrow">Учебная защита</p>
+      <h1 id="intro-title">Голосовая защита результатов</h1>
+      <p class="lead" id="intro-greeting">Здравствуйте, <strong>студент</strong>. Вам предстоит защитить результаты работы перед экзаменатором.</p>
+      <p class="muted" id="intro-description">Ниже — коротко о том, что произойдёт. Займёт несколько минут.</p>
 
-      <div class="stages">
+      <div id="intro-stages" class="stages">
         <article class="stage-card">
           <span class="stage-num">01</span>
           <div>
@@ -76,11 +76,11 @@
       </div>
 
       <div class="consent-box">
-        <h3>Согласие на обработку</h3>
+        <h3 id="consent-heading">Согласие на обработку</h3>
         <p id="consent-text" class="consent-text"></p>
         <label class="checkbox-row">
           <input type="checkbox" id="consent-checkbox">
-          <span>Я ознакомлен(а) и согласен(на) с условиями</span>
+          <span id="consent-label">Я ознакомлен(а) и согласен(на) с условиями</span>
         </label>
         <button id="consent-btn" class="primary" disabled>Принять и продолжить</button>
       </div>
@@ -90,8 +90,9 @@
       <div class="section-head">
         <div>
           <p class="eyebrow">Шаг 2</p>
-          <h2>Материалы сдачи</h2>
-          <p id="file-limits" class="muted"></p>
+          <h2 id="materials-title">Материалы сдачи</h2>
+          <p id="materials-description" class="muted">Загрузите файлы, которые нужно учесть при проверке.</p>
+          <p id="file-limits" class="muted small"></p>
         </div>
       </div>
 
@@ -99,7 +100,7 @@
         <div id="dropzone" class="dropzone" tabindex="0" role="button" aria-label="Загрузить файлы">
           <input type="file" id="file-input" multiple hidden>
           <div class="drop-icon">↑</div>
-          <p><strong>Перетащите файлы сюда</strong> или нажмите, чтобы выбрать</p>
+          <p><strong id="upload-title">Перетащите файлы сюда</strong> <span id="upload-text">или нажмите, чтобы выбрать</span></p>
           <p id="allowed-types" class="muted small"></p>
         </div>
         <div id="upload-progress" class="upload-progress"></div>
@@ -119,9 +120,9 @@
     <section id="step-3" class="surface step-panel hidden">
       <div id="call-ready" class="call-ready">
         <div class="ready-mark">🎙</div>
-        <p class="eyebrow" id="call-pipeline-name"></p>
-        <h2>Готовы начать защиту?</h2>
-        <p class="lead">Микрофон и запись включатся только после нажатия кнопки. Вы сможете поставить запись на паузу, если понадобится передышка.</p>
+        <p class="eyebrow" id="voice-ready-eyebrow">Онлайн-диалог</p>
+        <h2 id="voice-ready-title">Готовы начать защиту?</h2>
+        <p class="lead" id="voice-ready-text">Микрофон и запись включатся только после нажатия кнопки. Вы сможете поставить запись на паузу, если понадобится передышка.</p>
         <p id="ready-note" class="muted"></p>
         <div class="ready-actions">
           <button id="to-materials-btn" class="ghost">← К материалам</button>
@@ -132,8 +133,8 @@
       <div id="call-live" class="hidden">
         <div class="call-head">
           <div>
-            <p class="eyebrow">Онлайн-диалог</p>
-            <h2>Голосовая защита</h2>
+            <p class="eyebrow" id="voice-live-eyebrow">Онлайн-диалог</p>
+            <h2 id="voice-title">Голосовая защита</h2>
           </div>
           <div id="status" class="status-pill">Подключение…</div>
         </div>

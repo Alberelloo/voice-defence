@@ -5,6 +5,8 @@ from app.config import get_settings
 from app.factory import create_app
 from app.object_store import InMemoryObjectStore
 
+from helpers import generate_link
+
 ADMIN_EMAIL = "admin@example.com"
 ADMIN_PASSWORD = "admin-pass"
 
@@ -121,6 +123,52 @@ def test_put_new_dialog_model_resnapshots(client, headers):
     r = client.put(f"/api/v1/admin/pipelines/{p['id']}", json=payload, headers=headers)
     assert r.status_code == 200
     assert r.json()["dialog_config"]["role_prompt"] == "two"
+
+
+def test_student_texts_merge_defaults_and_apply_live(client, headers):
+    d = _dialog(client, headers)
+    v = _verifier(client, headers)
+    custom = {
+        "intro_title": "Защита проекта",
+        "intro_steps": [{"title": "Этап 1", "text": "Сделайте раз"}],
+        "consent_heading": "",
+    }
+    p = _pipeline(client, headers, d["id"], v["id"], status="active", student_texts=custom).json()
+    texts = p["student_texts"]
+    assert texts["intro_title"] == "Защита проекта"
+    assert texts["intro_steps"] == [{"title": "Этап 1", "text": "Сделайте раз"}]
+    assert texts["consent_heading"] == ""
+    assert texts["materials_title"] == "Материалы сдачи"
+
+    base = {
+        "name": "P",
+        "dialog_model_id": d["id"],
+        "verifier_model_id": v["id"],
+        "allowed_file_types": ["txt", "md"],
+        "max_file_size_bytes": 1000,
+        "max_total_bytes": 5000,
+        "max_files": 5,
+        "default_duration_s": 600,
+        "consent_text": "consent",
+        "status": "active",
+    }
+    r = client.put(f"/api/v1/admin/pipelines/{p['id']}", json=base, headers=headers)
+    assert r.status_code == 200
+    assert r.json()["student_texts"]["intro_title"] == "Защита проекта"
+
+    token, _ = generate_link(client, headers, p["id"])
+    page = client.get(f"/api/v1/student/{token}").json()
+    assert page["pipeline"]["student_texts"]["intro_title"] == "Защита проекта"
+
+    r = client.put(
+        f"/api/v1/admin/pipelines/{p['id']}",
+        json={**base, "student_texts": {"intro_title": "Новая защита", "intro_steps": []}},
+        headers=headers,
+    )
+    assert r.status_code == 200
+    page = client.get(f"/api/v1/student/{token}").json()
+    assert page["pipeline"]["student_texts"]["intro_title"] == "Новая защита"
+    assert page["pipeline"]["student_texts"]["intro_steps"] == []
 
 
 def test_limits_validation(client, headers):

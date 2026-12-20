@@ -4,6 +4,37 @@
 
   const ALL_TYPES = ['txt', 'md', 'csv', 'log', 'py', 'json', 'ipynb', 'pdf', 'docx'];
   const DEFAULT_CONSENT = 'Я согласен(на) на запись голоса и обработку загруженных материалов для целей учебной защиты.';
+  const DEFAULT_STUDENT_TEXTS = {
+    intro_eyebrow: 'Учебная защита',
+    intro_title: 'Голосовая защита результатов',
+    intro_greeting: 'Здравствуйте, {student}. Вам предстоит защитить результаты работы перед экзаменатором.',
+    intro_description: 'Ниже — коротко о том, что произойдёт. Займёт несколько минут.',
+    intro_steps: [
+      { title: 'Материалы', text: 'Загрузите файлы, которые нужно учесть при проверке: код, отчёт, презентацию или данные.' },
+      { title: 'Голосовая защита', text: 'Экзаменатор задаст вопросы. Отвечайте голосом; можно перебивать и уточнять.' },
+      { title: 'Проверка', text: 'После завершения ответы и материалы уходят на проверку преподавателю.' },
+    ],
+    step1_label: 'Знакомство',
+    step2_label: 'Материалы',
+    step3_label: 'Защита',
+    materials_title: 'Материалы сдачи',
+    materials_description: 'Загрузите файлы, которые нужно учесть при проверке.',
+    materials_upload_title: 'Перетащите файлы сюда',
+    materials_upload_text: 'или нажмите, чтобы выбрать',
+    voice_eyebrow: 'Онлайн-диалог',
+    voice_ready_title: 'Готовы начать защиту?',
+    voice_ready_text: 'Микрофон и запись включатся только после нажатия кнопки. Вы сможете поставить запись на паузу, если понадобится передышка.',
+    voice_title: 'Голосовая защита',
+    voice_mic_hint: 'Говорите обычным голосом. Экзаменатор сам поймёт, когда вы закончили.',
+    voice_paused_hint: 'Запись приостановлена. Нажмите «Продолжить запись», когда будете готовы.',
+    consent_heading: 'Согласие на обработку',
+    consent_label: 'Я ознакомлен(а) и согласен(на) с условиями',
+    consent_button: 'Принять и продолжить',
+    completion_eyebrow: 'Готово',
+    completion_title: 'Защита завершена',
+    completion_text: 'Ваши ответы и материалы отправлены на проверку. Спасибо!',
+    completion_note: 'Можно закрыть эту страницу.',
+  };
   const STATUS_LABELS = {
     draft: 'черновик',
     active: 'активна',
@@ -46,6 +77,35 @@
     return String(value == null ? '' : value).replace(/[&<>"']/g, (c) => ({
       '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;',
     }[c]));
+  }
+  function normalizeStudentTexts(raw) {
+    const result = {
+      ...DEFAULT_STUDENT_TEXTS,
+      intro_steps: DEFAULT_STUDENT_TEXTS.intro_steps.map((step) => ({ ...step })),
+    };
+    if (!raw || typeof raw !== 'object') return result;
+    Object.keys(DEFAULT_STUDENT_TEXTS).forEach((key) => {
+      if (key === 'intro_steps') {
+        if (Array.isArray(raw.intro_steps)) {
+          result.intro_steps = raw.intro_steps.slice(0, 12).map((step) => ({
+            title: String((step && step.title) || ''),
+            text: String((step && step.text) || ''),
+          }));
+        }
+      } else if (raw[key] !== undefined && raw[key] !== null) {
+        result[key] = String(raw[key]);
+      }
+    });
+    return result;
+  }
+  function introStepRow(step = {}) {
+    return `<div class="intro-step-row">
+      <div class="form-grid">
+        <label>Название<input type="text" class="intro-step-title" value="${esc(step.title || '')}" placeholder="Например, «Материалы»"></label>
+        <label>Описание<textarea class="intro-step-text" rows="2" placeholder="Что студент делает на этом этапе">${esc(step.text || '')}</textarea></label>
+      </div>
+      <button type="button" class="ghost small-btn remove-intro-step" title="Удалить этап">✕</button>
+    </div>`;
   }
   function statusBadge(raw) {
     const label = STATUS_LABELS[raw] || raw || '—';
@@ -417,6 +477,40 @@
     $('pipeline-list').innerHTML = pipelines.map(pipelineCard).join('');
   }
 
+  function collectStudentTextsFromForm() {
+    const text = (id) => $(id).value.trim();
+    return {
+      intro_eyebrow: text('pipeline-text-intro-eyebrow'),
+      intro_title: text('pipeline-text-intro-title'),
+      intro_greeting: text('pipeline-text-intro-greeting'),
+      intro_description: text('pipeline-text-intro-description'),
+      intro_steps: Array.from(document.querySelectorAll('#intro-steps .intro-step-row')).map((row) => ({
+        title: row.querySelector('.intro-step-title').value.trim(),
+        text: row.querySelector('.intro-step-text').value.trim(),
+      })).filter((step) => step.title || step.text),
+      step1_label: text('pipeline-text-step1-label'),
+      step2_label: text('pipeline-text-step2-label'),
+      step3_label: text('pipeline-text-step3-label'),
+      consent_heading: text('pipeline-text-consent-heading'),
+      consent_label: text('pipeline-text-consent-label'),
+      consent_button: text('pipeline-text-consent-button'),
+      materials_title: text('pipeline-text-materials-title'),
+      materials_description: text('pipeline-text-materials-description'),
+      materials_upload_title: text('pipeline-text-upload-title'),
+      materials_upload_text: text('pipeline-text-upload-text'),
+      voice_eyebrow: text('pipeline-text-voice-eyebrow'),
+      voice_title: text('pipeline-text-voice-title'),
+      voice_ready_title: text('pipeline-text-voice-ready-title'),
+      voice_ready_text: text('pipeline-text-voice-ready-text'),
+      voice_mic_hint: text('pipeline-text-voice-mic-hint'),
+      voice_paused_hint: text('pipeline-text-voice-paused-hint'),
+      completion_eyebrow: text('pipeline-text-completion-eyebrow'),
+      completion_title: text('pipeline-text-completion-title'),
+      completion_text: text('pipeline-text-completion-text'),
+      completion_note: text('pipeline-text-completion-note'),
+    };
+  }
+
   function pipelinePayloadFromForm(status) {
     return {
       name: $('pipeline-name').value.trim(),
@@ -428,6 +522,7 @@
       max_files: Number($('pipeline-max-files').value),
       default_duration_s: Number($('pipeline-duration').value),
       consent_text: $('pipeline-consent').value,
+      student_texts: collectStudentTextsFromForm(),
       status,
     };
   }
@@ -439,6 +534,8 @@
     const selectedTypes = new Set((pipeline && pipeline.allowed_file_types) || ALL_TYPES);
     const types = Array.from(new Set([...ALL_TYPES, ...(pipeline ? pipeline.allowed_file_types || [] : [])]));
     const typeChecks = types.map((t) => `<label class="type-check"><input type="checkbox" class="pipeline-type" value="${esc(t)}" ${selectedTypes.has(t) ? 'checked' : ''}>${esc(t)}</label>`).join('');
+    const texts = normalizeStudentTexts(pipeline ? pipeline.student_texts : null);
+    const introSteps = texts.intro_steps.map((step) => introStepRow(step)).join('');
     const title = isNew ? 'Новый пайплайн' : 'Редактировать пайплайн';
     openModalHtml(`
       ${modalHeader(title, isNew ? 'Свяжите модели и задайте условия защиты' : pipeline.name)}
@@ -458,6 +555,65 @@
             <label>Длительность по умолчанию, сек<input type="number" id="pipeline-duration" min="1" value="${pipeline ? pipeline.default_duration_s : 900}"></label>
           </div>
           <label>Текст согласия<textarea id="pipeline-consent" rows="4">${esc(pipeline ? pipeline.consent_text : DEFAULT_CONSENT)}</textarea><span class="hint">Студент увидит этот текст на первом экране и должен будет принять его до загрузки файлов.</span></label>
+          <div class="student-texts-editor">
+            <h3>Тексты для студента</h3>
+            <p class="hint">Применяются сразу ко всем ссылкам пайплайна. Пустое поле скрывает соответствующий элемент; в приветствии можно использовать <code>{student}</code>.</p>
+            <details class="text-group" open>
+              <summary>Этап 1 — знакомство и согласие</summary>
+              <div class="form-grid">
+                <label>Надзаголовок<input type="text" id="pipeline-text-intro-eyebrow" value="${esc(texts.intro_eyebrow)}"></label>
+                <label>Заголовок<input type="text" id="pipeline-text-intro-title" value="${esc(texts.intro_title)}"></label>
+              </div>
+              <label>Приветствие<textarea id="pipeline-text-intro-greeting" rows="2">${esc(texts.intro_greeting)}</textarea><span class="hint">Подстановка <code>{student}</code> заменяется на метку студента.</span></label>
+              <label>Описание<input type="text" id="pipeline-text-intro-description" value="${esc(texts.intro_description)}"></label>
+              <div class="intro-steps-head">
+                <strong>Карточки этапов</strong>
+                <button type="button" id="add-intro-step" class="secondary small-btn">Добавить этап</button>
+              </div>
+              <div id="intro-steps" class="intro-steps">${introSteps}</div>
+              <div class="form-grid">
+                <label>Название шага 1<input type="text" id="pipeline-text-step1-label" value="${esc(texts.step1_label)}"></label>
+                <label>Название шага 2<input type="text" id="pipeline-text-step2-label" value="${esc(texts.step2_label)}"></label>
+                <label>Название шага 3<input type="text" id="pipeline-text-step3-label" value="${esc(texts.step3_label)}"></label>
+              </div>
+              <div class="form-grid">
+                <label>Заголовок согласия<input type="text" id="pipeline-text-consent-heading" value="${esc(texts.consent_heading)}"></label>
+                <label>Текст чекбокса<input type="text" id="pipeline-text-consent-label" value="${esc(texts.consent_label)}"></label>
+              </div>
+              <label>Кнопка согласия<input type="text" id="pipeline-text-consent-button" value="${esc(texts.consent_button)}"></label>
+            </details>
+            <details class="text-group">
+              <summary>Этап 2 — материалы</summary>
+              <label>Заголовок<input type="text" id="pipeline-text-materials-title" value="${esc(texts.materials_title)}"></label>
+              <label>Описание<input type="text" id="pipeline-text-materials-description" value="${esc(texts.materials_description)}"></label>
+              <div class="form-grid">
+                <label>Заголовок загрузки<input type="text" id="pipeline-text-upload-title" value="${esc(texts.materials_upload_title)}"></label>
+                <label>Подпись загрузки<input type="text" id="pipeline-text-upload-text" value="${esc(texts.materials_upload_text)}"></label>
+              </div>
+            </details>
+            <details class="text-group">
+              <summary>Этап 3 — голосовая защита</summary>
+              <div class="form-grid">
+                <label>Надзаголовок<input type="text" id="pipeline-text-voice-eyebrow" value="${esc(texts.voice_eyebrow)}"></label>
+                <label>Заголовок в диалоге<input type="text" id="pipeline-text-voice-title" value="${esc(texts.voice_title)}"></label>
+              </div>
+              <div class="form-grid">
+                <label>Заголовок старта<input type="text" id="pipeline-text-voice-ready-title" value="${esc(texts.voice_ready_title)}"></label>
+                <label>Текст старта<textarea id="pipeline-text-voice-ready-text" rows="2">${esc(texts.voice_ready_text)}</textarea></label>
+              </div>
+              <label>Подсказка в диалоге<textarea id="pipeline-text-voice-mic-hint" rows="2">${esc(texts.voice_mic_hint)}</textarea></label>
+              <label>Подсказка на паузе<textarea id="pipeline-text-voice-paused-hint" rows="2">${esc(texts.voice_paused_hint)}</textarea></label>
+            </details>
+            <details class="text-group">
+              <summary>Завершение</summary>
+              <div class="form-grid">
+                <label>Надзаголовок<input type="text" id="pipeline-text-completion-eyebrow" value="${esc(texts.completion_eyebrow)}"></label>
+                <label>Заголовок<input type="text" id="pipeline-text-completion-title" value="${esc(texts.completion_title)}"></label>
+              </div>
+              <label>Текст<textarea id="pipeline-text-completion-text" rows="2">${esc(texts.completion_text)}</textarea></label>
+              <label>Примечание<input type="text" id="pipeline-text-completion-note" value="${esc(texts.completion_note)}"></label>
+            </details>
+          </div>
           ${isNew ? '<label class="checkbox-line"><input type="checkbox" id="pipeline-activate"> <span>Сделать пайплайн активным сразу</span></label>' : ''}
           <div class="form-actions">
             <button type="button" class="ghost" data-modal-close>Отмена</button>
@@ -465,6 +621,17 @@
           </div>
         </form>
       </div>`);
+    $('add-intro-step').addEventListener('click', () => {
+      const container = $('intro-steps');
+      if (container.children.length >= 12) return setModalError('Можно добавить не более 12 этапов.');
+      container.insertAdjacentHTML('beforeend', introStepRow());
+    });
+    $('intro-steps').addEventListener('click', (event) => {
+      const remove = event.target.closest('.remove-intro-step');
+      if (!remove) return;
+      const row = remove.closest('.intro-step-row');
+      if (row) row.remove();
+    });
     $('pipeline-form').addEventListener('submit', async (event) => {
       event.preventDefault();
       setModalError('');
@@ -505,6 +672,7 @@
       max_files: pipeline.max_files,
       default_duration_s: pipeline.default_duration_s,
       consent_text: pipeline.consent_text,
+      student_texts: normalizeStudentTexts(pipeline.student_texts),
       status,
     };
   }

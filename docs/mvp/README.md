@@ -117,9 +117,11 @@ pipelines(
   dialog_config jsonb, verifier_config jsonb,   -- замороженный снапшот моделей
   allowed_file_types jsonb, max_file_size_bytes int, max_total_bytes int,
   default_duration_s int, consent_text text,
+  student_texts jsonb,                           -- тексты этапов для студента
   status text,                                   -- draft|active|archived
   created_at, updated_at
 )
+-- student_texts — редактируемые подписи/описания этапов; читаются студенческой страницей из текущего пайплайна.
 
 links(
   id, pipeline_id uuid, student_label text,

@@ -11,6 +11,7 @@ from app.audit import write_audit
 from app.deps import get_db, require_admin
 from app.errors import ApiError
 from app.models import AdminUser, DialogModel, Pipeline, VerifierModel
+from app.student_texts import merge_student_texts
 
 router = APIRouter(prefix="/api/v1/admin/pipelines", tags=["pipelines"])
 
@@ -31,6 +32,7 @@ class PipelineIn(BaseModel):
     max_files: int = Field(default=20, gt=0)
     default_duration_s: int = Field(default=900, gt=0)
     consent_text: str = ""
+    student_texts: dict | None = None
     status: Literal["draft", "active", "archived"] = "draft"
 
     @model_validator(mode="after")
@@ -89,6 +91,7 @@ def _serialize(p: Pipeline) -> dict:
         "max_files": p.max_files,
         "default_duration_s": p.default_duration_s,
         "consent_text": p.consent_text,
+        "student_texts": merge_student_texts(p.student_texts),
         "status": p.status,
         "created_at": p.created_at.isoformat() if p.created_at else None,
         "updated_at": p.updated_at.isoformat() if p.updated_at else None,
@@ -115,6 +118,7 @@ def create_pipeline(
     data = payload.model_dump()
     data["dialog_model_id"] = str(payload.dialog_model_id)
     data["verifier_model_id"] = str(payload.verifier_model_id)
+    data["student_texts"] = payload.student_texts or {}
     data["dialog_config"] = _dialog_snapshot(dialog)
     data["verifier_config"] = _verifier_snapshot(verifier)
     pipeline = Pipeline(**data)
@@ -175,8 +179,11 @@ def update_pipeline(
     data = payload.model_dump()
     data["dialog_model_id"] = str(payload.dialog_model_id)
     data["verifier_model_id"] = str(payload.verifier_model_id)
+    student_texts = data.pop("student_texts", None)
     for key, value in data.items():
         setattr(pipeline, key, value)
+    if student_texts is not None:
+        pipeline.student_texts = student_texts
     write_audit(db, actor=admin.email, action="update", entity="pipeline", entity_id=pipeline.id)
     db.commit()
     db.refresh(pipeline)

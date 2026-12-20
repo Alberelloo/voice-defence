@@ -15,6 +15,7 @@ from sqlalchemy.orm import Session as OrmSession
 from app.deps import get_db
 from app.errors import ApiError
 from app.models import Link, Pipeline, SubmissionFile
+from app.student_texts import merge_student_texts
 
 router = APIRouter(prefix="/api/v1/student", tags=["student"])
 
@@ -55,6 +56,7 @@ def _pipeline_public(pipeline: Pipeline, link: Link) -> dict:
     return {
         "name": pipeline.name,
         "consent_text": pcfg.get("consent_text", ""),
+        "student_texts": merge_student_texts(pipeline.student_texts),
         "allowed_file_types": pcfg.get("allowed_file_types", []),
         "max_file_size_bytes": pcfg.get("max_file_size_bytes", 0),
         "max_total_bytes": pcfg.get("max_total_bytes", 0),

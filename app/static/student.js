@@ -12,9 +12,6 @@
   const step2 = $('step-2');
   const step3 = $('step-3');
 
-  const studentLabel = $('student-label');
-  const step1Pipeline = $('step1-pipeline');
-  const callPipelineName = $('call-pipeline-name');
   const consentText = $('consent-text');
   const consentCheckbox = $('consent-checkbox');
   const consentBtn = $('consent-btn');
@@ -61,6 +58,144 @@
   let currentStep = 1;
   let paused = false;
   let pauseBusy = false;
+  let studentTexts = null;
+
+  const DEFAULT_STUDENT_TEXTS = {
+    intro_eyebrow: 'Учебная защита',
+    intro_title: 'Голосовая защита результатов',
+    intro_greeting: 'Здравствуйте, {student}. Вам предстоит защитить результаты работы перед экзаменатором.',
+    intro_description: 'Ниже — коротко о том, что произойдёт. Займёт несколько минут.',
+    intro_steps: [
+      { title: 'Материалы', text: 'Загрузите файлы, которые нужно учесть при проверке: код, отчёт, презентацию или данные.' },
+      { title: 'Голосовая защита', text: 'Экзаменатор задаст вопросы. Отвечайте голосом; можно перебивать и уточнять.' },
+      { title: 'Проверка', text: 'После завершения ответы и материалы уходят на проверку преподавателю.' },
+    ],
+    step1_label: 'Знакомство',
+    step2_label: 'Материалы',
+    step3_label: 'Защита',
+    materials_title: 'Материалы сдачи',
+    materials_description: 'Загрузите файлы, которые нужно учесть при проверке.',
+    materials_upload_title: 'Перетащите файлы сюда',
+    materials_upload_text: 'или нажмите, чтобы выбрать',
+    voice_eyebrow: 'Онлайн-диалог',
+    voice_ready_title: 'Готовы начать защиту?',
+    voice_ready_text: 'Микрофон и запись включатся только после нажатия кнопки. Вы сможете поставить запись на паузу, если понадобится передышка.',
+    voice_title: 'Голосовая защита',
+    voice_mic_hint: 'Говорите обычным голосом. Экзаменатор сам поймёт, когда вы закончили.',
+    voice_paused_hint: 'Запись приостановлена. Нажмите «Продолжить запись», когда будете готовы.',
+    consent_heading: 'Согласие на обработку',
+    consent_label: 'Я ознакомлен(а) и согласен(на) с условиями',
+    consent_button: 'Принять и продолжить',
+    completion_eyebrow: 'Готово',
+    completion_title: 'Защита завершена',
+    completion_text: 'Ваши ответы и материалы отправлены на проверку. Спасибо!',
+    completion_note: 'Можно закрыть эту страницу.',
+  };
+
+  function escapeHtml(value) {
+    return String(value == null ? '' : value).replace(/[&<>"']/g, (c) => ({
+      '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;',
+    }[c]));
+  }
+  function normalizeStudentTexts(raw) {
+    const result = {
+      ...DEFAULT_STUDENT_TEXTS,
+      intro_steps: DEFAULT_STUDENT_TEXTS.intro_steps.map((step) => ({ ...step })),
+    };
+    if (!raw || typeof raw !== 'object') return result;
+    Object.keys(DEFAULT_STUDENT_TEXTS).forEach((key) => {
+      if (key === 'intro_steps') {
+        if (Array.isArray(raw.intro_steps)) {
+          result.intro_steps = raw.intro_steps.slice(0, 12).map((step) => ({
+            title: String((step && step.title) || ''),
+            text: String((step && step.text) || ''),
+          }));
+        }
+      } else if (raw[key] !== undefined && raw[key] !== null) {
+        result[key] = String(raw[key]);
+      }
+    });
+    return result;
+  }
+  function setTextById(id, value) {
+    const el = $(id);
+    if (!el) return;
+    const text = value == null ? '' : String(value);
+    el.textContent = text;
+    el.classList.toggle('hidden', !text);
+  }
+  function applyStudentTexts(raw, label) {
+    studentTexts = normalizeStudentTexts(raw);
+    const t = studentTexts;
+    setTextById('intro-eyebrow', t.intro_eyebrow);
+    setTextById('intro-title', t.intro_title);
+    setTextById('intro-description', t.intro_description);
+    setTextById('materials-title', t.materials_title);
+    setTextById('materials-description', t.materials_description);
+    setTextById('upload-title', t.materials_upload_title);
+    setTextById('upload-text', t.materials_upload_text);
+    setTextById('voice-ready-eyebrow', t.voice_eyebrow);
+    setTextById('voice-live-eyebrow', t.voice_eyebrow);
+    setTextById('voice-ready-title', t.voice_ready_title);
+    setTextById('voice-ready-text', t.voice_ready_text);
+    setTextById('voice-title', t.voice_title);
+    setTextById('consent-heading', t.consent_heading);
+    setTextById('consent-label', t.consent_label);
+    setTextById('completion-eyebrow', t.completion_eyebrow);
+    setTextById('completion-title', t.completion_title);
+    setTextById('completion-text', t.completion_text);
+    setTextById('completion-note', t.completion_note);
+    const consentBtnEl = $('consent-btn');
+    if (consentBtnEl) consentBtnEl.textContent = t.consent_button || DEFAULT_STUDENT_TEXTS.consent_button;
+    const greetingEl = $('intro-greeting');
+    if (greetingEl) {
+      if (!t.intro_greeting) {
+        greetingEl.innerHTML = '';
+        greetingEl.classList.add('hidden');
+      } else {
+        greetingEl.classList.remove('hidden');
+        greetingEl.innerHTML = escapeHtml(t.intro_greeting)
+          .replace(/\{student\}/g, `<strong>${escapeHtml(label || 'студент')}</strong>`)
+          .replace(/\n/g, '<br>');
+      }
+    }
+    [1, 2, 3].forEach((n) => {
+      const el = document.querySelector(`[data-step-label="${n}"]`);
+      if (!el) return;
+      const value = t[`step${n}_label`];
+      el.textContent = value || '';
+      el.classList.toggle('hidden', !value);
+    });
+    const stagesEl = $('intro-stages');
+    if (stagesEl) {
+      const steps = Array.isArray(t.intro_steps) ? t.intro_steps : [];
+      stagesEl.classList.toggle('hidden', !steps.length);
+      stagesEl.innerHTML = steps.map((step, index) => `<article class="stage-card">
+        <span class="stage-num">${String(index + 1).padStart(2, '0')}</span>
+        <div><h3></h3><p></p></div>
+      </article>`).join('');
+      steps.forEach((step, index) => {
+        const card = stagesEl.children[index];
+        if (!card) return;
+        const title = card.querySelector('h3');
+        const text = card.querySelector('p');
+        if (title) title.textContent = step.title || '';
+        if (text) text.textContent = step.text || '';
+      });
+    }
+    document.title = `${t.intro_title || DEFAULT_STUDENT_TEXTS.intro_title} — Voice Defence`;
+    setMicHint('normal');
+  }
+  function setMicHint(kind) {
+    const t = studentTexts || DEFAULT_STUDENT_TEXTS;
+    const text = kind === 'paused'
+      ? t.voice_paused_hint
+      : kind === 'unavailable'
+        ? 'Микрофон недоступен — можно отвечать текстом.'
+        : t.voice_mic_hint;
+    micHint.textContent = text || '';
+    micHint.classList.toggle('hidden', !text);
+  }
 
   function setStatus(text, tone = '') {
     statusEl.textContent = text;
@@ -174,9 +309,7 @@
 
     const pipeline = pageData.pipeline || {};
     const label = (pageData.student_label || '').trim() || 'студент';
-    studentLabel.textContent = label;
-    step1Pipeline.textContent = 'Учебная защита';
-    callPipelineName.textContent = 'Онлайн-диалог';
+    applyStudentTexts(pipeline.student_texts || {}, label);
     consentText.textContent = pipeline.consent_text || '';
     allowedTypes.textContent = `Форматы: ${(pipeline.allowed_file_types || []).join(', ')}`;
     fileLimits.textContent =
@@ -561,9 +694,7 @@
     pauseBtn.disabled = true;
     retryBox.classList.add('hidden');
     setStatus('Подключение…');
-    micHint.textContent = micStream
-      ? 'Говорите обычным голосом. Экзаменатор сам поймёт, когда вы закончили.'
-      : 'Микрофон недоступен — можно отвечать текстом.';
+    setMicHint(micStream ? 'normal' : 'unavailable');
 
     ws.onopen = () => {
       ws.send(JSON.stringify({ type: 'start' }));
@@ -738,7 +869,7 @@
         }
         ws.send(JSON.stringify({ type: 'pause' }));
         setStatus('Запись на паузе', 'warn');
-        micHint.textContent = 'Запись приостановлена. Нажмите «Продолжить запись», когда будете готовы.';
+        setMicHint('paused');
       } else {
         paused = false;
         ws.send(JSON.stringify({ type: 'resume' }));
@@ -748,7 +879,7 @@
         } else {
           await startCapture();
         }
-        micHint.textContent = 'Говорите обычным голосом. Экзаменатор сам поймёт, когда вы закончили.';
+        setMicHint('normal');
         setStatus('Можно говорить', 'ok');
       }
     } finally {

@@ -249,10 +249,11 @@
   "max_files": 20,
   "default_duration_s": 900,
   "consent_text": "str",
+  "student_texts": {"intro_title": "str", "intro_steps": [{"title": "str", "text": "str"}]},
   "status": "active"
 }
 ```
-Ответ GET: + `id`, `dialog_config`, `verifier_config`, `created_at`, `updated_at`.
+Ответ GET: + `id`, `dialog_config`, `verifier_config`, `created_at`, `updated_at`; `student_texts` возвращается с дефолтами для отсутствующих ключей.
 
 ### Корнер-кейсы
 
@@ -294,7 +295,7 @@
 - FR-6.3. Ответ содержит **полный токен** (в поле `url`) ровно один раз; последующие GET списка токен не возвращают.
 - FR-6.4. `GET /api/v1/admin/pipelines/{pipeline_id}/links` (пагинация, без токена).
 - FR-6.5. `POST /api/v1/admin/links/{id}/revoke` → `status=revoked`. Разрешено только из `created`/`opened`; `completed`/`revoked`/`expired` → 409 conflict.
-- FR-6.6. `config_snapshot` на ссылке = `{dialog_config, verifier_config, pipeline:{allowed_file_types, max_file_size_bytes, max_total_bytes, max_files, default_duration_s, consent_text}}` на момент генерации.
+- FR-6.6. `config_snapshot` на ссылке = `{dialog_config, verifier_config, pipeline:{allowed_file_types, max_file_size_bytes, max_total_bytes, max_files, default_duration_s, consent_text}}` на момент генерации. `student_texts` в снапшот не входит: правки текстов этапов действуют на все ссылки пайплайна сразу.
 - FR-6.7. generate/revoke пишут аудит: `write_audit(action=generate|revoke, entity="link", entity_id=link_id, meta={count: N})`.
 
 ### Контракты (API)

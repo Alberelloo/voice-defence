@@ -28,6 +28,7 @@
   "pipeline": {
     "name": "str",
     "consent_text": "str",
+    "student_texts": {"intro_title": "str", "intro_steps": [{"title": "str", "text": "str"}]},
     "allowed_file_types": ["txt","md","json","csv","py","ipynb","log"],
     "max_file_size_bytes": 10000000,
     "max_total_bytes": 50000000,

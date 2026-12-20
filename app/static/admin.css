@@ -283,6 +283,17 @@ dialog.modal::backdrop { background: rgba(15, 23, 42, .5); backdrop-filter: blur
 .criterion-card label { margin-bottom: 9px; }
 .level-hint { color: var(--muted); font-size: .78rem; margin-top: 5px; }
 .types-grid { display: flex; flex-wrap: wrap; gap: 10px; margin: 8px 0 14px; }
+.student-texts-editor { margin: 18px 0 14px; padding-top: 14px; border-top: 1px solid var(--line); }
+.student-texts-editor > h3 { margin: 0 0 4px; }
+.text-group { border: 1px solid var(--line); border-radius: 14px; padding: 10px 14px; margin-top: 10px; background: #fafbff; }
+.text-group summary { cursor: pointer; font-weight: 700; color: var(--ink); }
+.text-group[open] summary { margin-bottom: 10px; }
+.text-group label { margin-top: 8px; }
+.intro-steps-head { display: flex; align-items: center; justify-content: space-between; gap: 10px; margin-top: 14px; }
+.intro-step-row { display: grid; grid-template-columns: 1fr auto; gap: 8px; align-items: start; border: 1px solid var(--line); border-radius: 12px; padding: 10px; margin-top: 8px; background: #fff; }
+.intro-step-row .form-grid { gap: 0 10px; }
+.intro-step-row .remove-intro-step { align-self: start; margin-top: 22px; }
+.intro-steps-head + .intro-steps:empty { display: none; }
 .type-check { display: inline-flex; align-items: center; gap: 6px; padding: 7px 10px; border-radius: 10px; border: 1px solid var(--line); margin: 0; font-weight: 500; background: #fff; font-size: .84rem; }
 .type-check input { margin: 0; }
 
@@ -328,6 +339,8 @@ dialog.modal::backdrop { background: rgba(15, 23, 42, .5); backdrop-filter: blur
   .side-email { margin-bottom: 0; }
   .main { padding: 20px 16px 50px; }
   .form-grid { grid-template-columns: 1fr; }
+  .intro-step-row { grid-template-columns: 1fr; }
+  .intro-step-row .remove-intro-step { margin-top: 0; }
   .stats-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
   .page-actions { align-items: flex-start; }
   .editor-row { grid-template-columns: 1fr; }
