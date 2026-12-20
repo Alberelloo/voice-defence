@@ -82,6 +82,35 @@ def _build_messages(verifier_cfg: dict, package: dict) -> list[dict]:
     ]
 
 
+def _demo_result(verifier_cfg: dict) -> str:
+    criteria = verifier_cfg.get("criteria") or []
+    results = []
+    for criterion in criteria:
+        if not isinstance(criterion, dict):
+            continue
+        levels = criterion.get("levels") or []
+        level = 0
+        if levels:
+            level = levels[-1].get("level", 0) if len(levels) == 1 else levels[1].get("level", 0)
+        results.append(
+            {
+                "id": criterion.get("id"),
+                "level": level,
+                "justification": "Демо-проверка: реплики и файлы получены, глубокая оценка не выполнялась.",
+                "evidence": [],
+            }
+        )
+    return json.dumps(
+        {
+            "criteria": results,
+            "summary": "Демо-черновик проверки. В DEMO_MODE реальная LLM не вызывается.",
+            "gaps": ["Демо-режим: оценка не является настоящей проверкой."],
+            "recommended_followup": "Запустите проверку с реальной проверяющей моделью.",
+        },
+        ensure_ascii=False,
+    )
+
+
 def _build_package(db, session: Session) -> dict:
     link = db.get(Link, session.link_id)
     turns = (
@@ -142,6 +171,7 @@ def process_job(
     llm_call=None,
     retry_delays: tuple[float, ...] = (1.0, 2.0, 4.0),
     timeout: float = 120.0,
+    demo_mode: bool | None = None,
 ) -> None:
     with SessionLocal() as db:
         job = db.get(Job, job_id)
@@ -184,27 +214,32 @@ def process_job(
 
         package = _build_package(db, session)
         messages = _build_messages(verifier_cfg, package)
-        provider = verifier_cfg.get("provider")
-        providers = parse_providers(get_settings())
-        provider_cfg = providers.get(provider) if provider else None
-        if not provider_cfg:
-            _fail(db, job, "provider_unavailable")
-            return
-        model_id = verifier_cfg.get("model_id") or provider_cfg.get("default_model")
+        if demo_mode is None:
+            demo_mode = bool(get_settings().demo_mode)
+        if demo_mode:
+            content = _demo_result(verifier_cfg)
+        else:
+            provider = verifier_cfg.get("provider")
+            providers = parse_providers(get_settings())
+            provider_cfg = providers.get(provider) if provider else None
+            if not provider_cfg:
+                _fail(db, job, "provider_unavailable")
+                return
+            model_id = verifier_cfg.get("model_id") or provider_cfg.get("default_model")
 
-        call = llm_call or (
-            lambda cfg, model, msgs: call_llm(
-                cfg, model, msgs, timeout=timeout, retry_delays=retry_delays
+            call = llm_call or (
+                lambda cfg, model, msgs: call_llm(
+                    cfg, model, msgs, timeout=timeout, retry_delays=retry_delays
+                )
             )
-        )
-        try:
-            content = call(provider_cfg, model_id, messages)
-        except ProviderUnavailable:
-            _fail(db, job, "provider_unavailable")
-            return
-        except Exception:
-            _fail(db, job, "provider_unavailable")
-            return
+            try:
+                content = call(provider_cfg, model_id, messages)
+            except ProviderUnavailable:
+                _fail(db, job, "provider_unavailable")
+                return
+            except Exception:
+                _fail(db, job, "provider_unavailable")
+                return
 
         try:
             data = json.loads(content)

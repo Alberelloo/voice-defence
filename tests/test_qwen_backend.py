@@ -54,15 +54,16 @@ def test_connect_payload_and_bearer_auth():
         backend = QwenOmniBackend(url="wss://qwen", api_key="qkey", transport=transport)
         await backend.connect(_config())
         url, headers = transport.connected_with
-        assert url == "wss://qwen"
+        assert url == "wss://qwen?model=qwen3.8-omni-flash-realtime"
         assert headers["Authorization"] == "Bearer qkey"
         update = transport.sent[-1]
         assert update["type"] == "session.update"
         session = update["session"]
         assert session["voice"] == "Tina"
-        assert session["language"] == "ru-RU"
-        assert session["enable_input_audio_transcription"] is True
-        assert session["input_audio_transcription"]["enabled"] is True
+        assert session["modalities"] == ["text", "audio"]
+        assert session["audio"]["input"]["format"] == {"type": "pcm", "sample_rate": 16000}
+        assert session["audio"]["output"]["format"] == {"type": "pcm", "sample_rate": 24000}
+        assert session["input_audio_transcription"]["model"] == "qwen3-asr-flash-realtime"
         assert session["turn_detection"]["type"] == "semantic_vad"
         assert "ROLE" in session["instructions"]
 
@@ -73,7 +74,7 @@ def test_invalid_voice_and_vad_mode():
     async def run():
         with pytest.raises(ValueError):
             await QwenOmniBackend(url="wss://qwen", transport=FakeTransport()).connect(
-                _config(voice="not-a-voice")
+                _config(voice="")
             )
         with pytest.raises(ValueError):
             await QwenOmniBackend(url="wss://qwen", transport=FakeTransport()).connect(

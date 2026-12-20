@@ -1,62 +1,91 @@
 from __future__ import annotations
 
-from app.voice.base import SessionConfig
+from urllib.parse import quote
+
+from app.voice.base import Event, SessionConfig
 from app.voice.transport import WebSocketTransport
 from app.voice.yandex import YandexRealtimeBackend
 
 QWEN_VAD_MODES = {"server_vad", "semantic_vad"}
-QWEN_VOICES = {
-    "Tina",
-    "Cindy",
-    "Liora Mira",
-    "Raymond",
-    "Zane",
-    "Katerina",
-    "Alek",
-    "Cherry",
-    "Ethan",
-    "Chelsie",
-    "Serena",
-}
+QWEN_DEFAULT_MODEL = "qwen3.8-omni-flash-realtime"
 
 
 class QwenOmniBackend(YandexRealtimeBackend):
-    """Qwen3.8-Omni-Flash-Realtime (DashScope/QwenCloud, OpenAI-Realtime-совместимый)."""
+    """Qwen3.8-Omni-Flash-Realtime (DashScope/QwenCloud, WebSocket протокол)."""
 
     def __init__(self, *, url: str, api_key: str = "", transport=None) -> None:
         super().__init__(url=url, api_key=api_key, folder_id="", transport=transport)
 
     def _session_payload(self, config: SessionConfig) -> dict:
-        if config.voice not in QWEN_VOICES:
-            raise ValueError(f"validation_error: unknown Qwen voice: {config.voice}")
+        if not config.voice:
+            raise ValueError("validation_error: Qwen voice is required")
         turn_detection = dict(config.turn_detection or {})
-        mode = turn_detection.get("type", "server_vad")
+        mode = turn_detection.get("type") or "semantic_vad"
         if mode not in QWEN_VAD_MODES:
             raise ValueError(f"validation_error: invalid turn_detection mode: {mode}")
-        turn_detection["type"] = mode
+        vad = {
+            "type": mode,
+            "threshold": float(turn_detection.get("threshold", 0.1)),
+            "prefix_padding_ms": int(turn_detection.get("prefix_padding_ms", 500)),
+            "silence_duration_ms": int(turn_detection.get("silence_duration_ms", 900)),
+        }
+        instructions = self._build_instructions(config)
+        if config.language:
+            instructions += f"\n\nЯзык общения: {config.language}."
         return {
-            "instructions": self._build_instructions(config),
+            "modalities": ["text", "audio"],
             "voice": config.voice,
-            "language": config.language,
-            "modalities": ["audio", "text"],
-            "input_audio_format": "pcm16",
-            "output_audio_format": "pcm16",
-            "input_audio_transcription": {"enabled": True, "language": config.language},
-            "enable_input_audio_transcription": True,
-            "turn_detection": turn_detection,
-            "max_turns": config.max_turns,
-            "max_duration_s": config.max_duration_s,
+            "instructions": instructions,
+            "audio": {
+                "input": {"format": {"type": "pcm", "sample_rate": 16000}},
+                "output": {"format": {"type": "pcm", "sample_rate": 24000}},
+            },
+            "input_audio_transcription": {"model": "qwen3-asr-flash-realtime"},
+            "turn_detection": vad,
         }
 
     async def connect(self, config: SessionConfig) -> None:
         self._config = config
         payload = self._session_payload(config)
+        model = config.model_id or QWEN_DEFAULT_MODEL
+        url = self._url
+        if "model=" not in url:
+            separator = "&" if "?" in url else "?"
+            url = f"{url}{separator}model={quote(model)}"
         if self._transport is None:
             self._transport = WebSocketTransport()
         headers = {"Authorization": f"Bearer {self._api_key}"} if self._api_key else {}
-        await self._transport.connect(self._url, headers)
+        await self._transport.connect(url, headers)
         self._connected = True
         await self._transport.send_json({"type": "session.update", "session": payload})
+
+    async def events(self):
+        if self._transport is None:
+            return
+        while not self._closed:
+            try:
+                raw = await self._transport.recv_json()
+            except Exception as exc:
+                if self._closed:
+                    return
+                yield Event(type="error", code="provider_error", message=str(exc))
+                await self.close()
+                return
+            if raw is None:
+                return
+            if raw.get("type") == "input_audio_buffer.speech_started" and self._agent_speaking:
+                try:
+                    await self._transport.send_json({"type": "response.cancel"})
+                except Exception:
+                    pass
+            for event in self._normalize(raw):
+                if event.type == "ready":
+                    self._ready = True
+                yield event
+                if event.type in ("finished", "error"):
+                    if event.type == "error":
+                        await self.close()
+                    return
 
     async def interrupt(self) -> None:
         if not self._ready or self._transport is None:

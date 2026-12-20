@@ -29,6 +29,9 @@ class Settings(BaseSettings):
     student_rate_limit_per_min: int = 10
     admin_login_rate_limit_per_5min: int = 5
 
+    # Локальное демо без ключей провайдеров: fake-голос и fake-проверка.
+    demo_mode: bool = False
+
 
 @lru_cache
 def get_settings() -> Settings:
