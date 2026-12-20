@@ -3,165 +3,139 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <title>Voice Defence — админка</title>
-  <link rel="stylesheet" href="/static/style.css">
+  <title>Voice Defence — панель управления</title>
+  <link rel="icon" href="data:image/svg+xml,%3Csvg%20xmlns='http://www.w3.org/2000/svg'%20viewBox='0%200%2064%2064'%3E%3Crect%20width='64'%20height='64'%20rx='16'%20fill='%234f46e5'/%3E%3Ctext%20x='32'%20y='44'%20font-size='34'%20font-family='Arial'%20font-weight='700'%20text-anchor='middle'%20fill='white'%3EV%3C/text%3E%3C/svg%3E">
+  <link rel="stylesheet" href="/static/admin.css">
 </head>
 <body>
-<main class="container">
-  <header>
-    <h1>Voice Defence — админка</h1>
-    <div id="status" class="status">Не авторизован</div>
-  </header>
+<div id="login-view" class="login-shell">
+  <form id="login-form" class="login-card" autocomplete="on">
+    <div class="login-logo">VD</div>
+    <h1>Voice Defence</h1>
+    <p class="muted">Панель управления голосовой защитой результатов</p>
+    <label>Email<input type="email" id="login-email" autocomplete="username" required></label>
+    <label>Пароль<input type="password" id="login-password" autocomplete="current-password" required></label>
+    <div id="login-error" class="form-error hidden"></div>
+    <button type="submit" class="primary" style="width:100%">Войти</button>
+  </form>
+</div>
 
-  <div id="error" class="error hidden"></div>
-
-  <section id="login-section" class="card">
-    <h2>Вход</h2>
-    <label>Email<input type="email" id="login-email" autocomplete="username"></label>
-    <label>Пароль<input type="password" id="login-password" autocomplete="current-password"></label>
-    <button id="login-btn">Войти</button>
-  </section>
-
-  <div id="app" class="hidden">
-    <div class="tabs">
-      <button data-tab="sessions" class="active">Сессии</button>
-      <button data-tab="dialog">Диалоговые модели</button>
-      <button data-tab="verifier">Проверяющие модели</button>
-      <button data-tab="pipelines">Пайплайны</button>
-      <button data-tab="links">Ссылки</button>
-      <button data-tab="metrics">Метрики</button>
-      <button data-tab="audit">Аудит</button>
-      <button id="logout-btn" class="secondary">Выйти</button>
+<div id="app-view" class="app-shell hidden">
+  <aside class="sidebar">
+    <div class="side-brand">
+      <span class="brand-dot"></span>
+      <div><strong>Voice Defence</strong><small>панель управления</small></div>
     </div>
+    <nav class="nav">
+      <button class="nav-item active" data-nav="overview">Обзор</button>
+      <button class="nav-item" data-nav="pipelines">Пайплайны</button>
+      <button class="nav-item" data-nav="models">Модели</button>
+      <button class="nav-item" data-nav="links">Ссылки</button>
+      <button class="nav-item" data-nav="sessions">Сессии</button>
+    </nav>
+    <div class="side-bottom">
+      <div id="admin-email" class="side-email"></div>
+      <button id="logout-btn" class="ghost on-dark">Выйти</button>
+    </div>
+  </aside>
 
-    <section id="tab-sessions" class="section active">
+  <main class="main">
+    <header class="topbar">
+      <div>
+        <h1 id="page-title">Обзор</h1>
+        <p id="page-subtitle" class="muted"></p>
+      </div>
+      <button id="refresh-btn" class="secondary">Обновить</button>
+    </header>
+
+    <div id="error-banner" class="error-banner hidden" role="alert"></div>
+
+    <section id="view-overview" class="view active">
+      <div id="overview-stats" class="stats-grid"></div>
+      <div class="grid-2">
+        <div class="card">
+          <div class="card-head">
+            <div><h2>Стоимость по пайплайнам</h2><p class="muted small">Суммарно по всем сессиям</p></div>
+          </div>
+          <div id="overview-costs"></div>
+        </div>
+        <div class="card">
+          <div class="card-head">
+            <div><h2>Черновики на проверке</h2><p class="muted small">Оценки, ожидающие финализации</p></div>
+          </div>
+          <div id="overview-drafts"></div>
+        </div>
+      </div>
+      <div class="grid-2">
+        <div class="card">
+          <div class="card-head"><h2>Последние сессии</h2><button class="ghost small-btn" data-go="sessions">Все сессии →</button></div>
+          <div id="overview-sessions"></div>
+        </div>
+        <div class="card">
+          <div class="card-head"><h2>Последние действия</h2><button id="open-audit-btn" class="ghost small-btn">Весь журнал</button></div>
+          <div id="overview-audit"></div>
+        </div>
+      </div>
+    </section>
+
+    <section id="view-pipelines" class="view">
+      <div class="page-actions">
+        <p class="muted">Пайплайн связывает диалоговую модель экзаменатора и проверяющую модель. Ссылки создаются для активного пайплайна.</p>
+        <button id="new-pipeline-btn" class="primary">Новый пайплайн</button>
+      </div>
+      <div id="pipeline-list" class="cards-list"></div>
+    </section>
+
+    <section id="view-models" class="view">
+      <div class="segmented" id="model-tabs">
+        <button data-model-tab="dialog" class="active">Диалоговые</button>
+        <button data-model-tab="verifier">Проверяющие</button>
+      </div>
+      <div class="page-actions">
+        <p id="models-hint" class="muted small"></p>
+        <button id="new-model-btn" class="primary">Добавить модель</button>
+      </div>
+      <div id="model-list" class="cards-list"></div>
+    </section>
+
+    <section id="view-links" class="view">
+      <div class="grid-2">
+        <div class="card">
+          <h2>Создать ссылку</h2>
+          <label>Пайплайн<select id="link-pipeline"></select><span class="hint">Доступны только активные пайплайны.</span></label>
+          <label>Метки студентов<textarea id="link-labels" rows="3" placeholder="По одной на строку. Необязательно."></textarea><span class="hint">Если указать метки, количество ссылок будет равно числу строк.</span></label>
+          <label>Количество<input id="link-count" type="number" min="1" max="100" value="1"><span class="hint">Используется, если метки не указаны.</span></label>
+          <label>Действует до<input id="link-expires" type="datetime-local"><span class="hint">Необязательно.</span></label>
+          <button id="link-generate-btn" class="primary">Создать ссылки</button>
+        </div>
+        <div class="card">
+          <h2>Новые ссылки</h2>
+          <div id="link-generated"><p class="muted">Здесь появятся ссылки для передачи студентам.</p></div>
+        </div>
+      </div>
       <div class="card">
-        <div class="row">
-          <input type="text" id="session-q" placeholder="Поиск по студенту">
-          <button id="session-search-btn">Найти</button>
-        </div>
-        <div id="session-list"></div>
-      </div>
-      <div class="card hidden" id="session-card">
-        <h2>Карточка сессии</h2>
-        <div id="session-meta"></div>
-        <h3>Транскрипт</h3>
-        <div id="session-turns" class="transcript"></div>
-        <h3>Файлы</h3>
-        <div id="session-files"></div>
-        <h3>Аудио</h3>
-        <audio id="audio-player" controls style="width:100%"></audio>
-        <h3>Проверка</h3>
-        <div id="session-assessment"></div>
-        <div class="row">
-          <button id="session-assess-btn" class="secondary">Запустить проверку</button>
-          <button id="session-export-btn" class="secondary">Экспорт ZIP</button>
-        </div>
+        <div class="card-head"><h2>Ссылки пайплайна</h2><span id="link-list-caption" class="muted small"></span></div>
+        <div id="link-list"></div>
       </div>
     </section>
 
-    <section id="tab-dialog" class="section">
-      <div class="card">
-        <h2>Диалоговая модель</h2>
-        <input type="hidden" id="dialog-id">
-        <div class="grid">
-          <label>Название<input type="text" id="dialog-name"></label>
-          <label>Провайдер<select id="dialog-provider">
-            <option value="yandex_realtime">Yandex Realtime</option>
-            <option value="qwen_omni_realtime">Qwen Omni Realtime</option>
-          </select></label>
-          <label>Model ID<input type="text" id="dialog-model-id"></label>
-          <label>Голос<input type="text" id="dialog-voice"></label>
-          <label>Язык<input type="text" id="dialog-language" value="ru-RU"></label>
-          <label>Max turns<input type="number" id="dialog-max-turns" value="20"></label>
-          <label>Max duration, s<input type="number" id="dialog-max-duration" value="900"></label>
-        </div>
-        <label>Роль / промпт<textarea id="dialog-role-prompt"></textarea></label>
-        <label>Банк вопросов (JSON)<textarea id="dialog-question-bank">[]</textarea></label>
-        <label>Наставления «что и как проверять»<textarea id="dialog-probing"></textarea></label>
-        <label>Turn detection (JSON)<textarea id="dialog-turn-detection">{}</textarea></label>
-        <label><input type="checkbox" id="dialog-file-access" checked> Доступ к файлам</label>
-        <div class="row">
-          <button id="dialog-save-btn">Сохранить</button>
-          <button id="dialog-reset-btn" class="secondary">Очистить</button>
-        </div>
+    <section id="view-sessions" class="view">
+      <div class="filters card">
+        <input id="session-q" type="search" placeholder="Поиск по студенту">
+        <select id="session-status">
+          <option value="">Все статусы</option>
+          <option value="completed">Завершённые</option>
+          <option value="failed">Ошибки</option>
+          <option value="in_progress">В процессе</option>
+        </select>
+        <button id="session-search-btn" class="secondary">Найти</button>
       </div>
-      <div class="card"><h2>Список</h2><div id="dialog-list"></div></div>
+      <div id="session-list" class="cards-list"></div>
     </section>
+  </main>
+</div>
 
-    <section id="tab-verifier" class="section">
-      <div class="card">
-        <h2>Проверяющая модель</h2>
-        <input type="hidden" id="verifier-id">
-        <div class="grid">
-          <label>Название<input type="text" id="verifier-name"></label>
-          <label>Провайдер (из LLM_PROVIDERS)<input type="text" id="verifier-provider"></label>
-          <label>Model ID<input type="text" id="verifier-model-id"></label>
-        </div>
-        <label>Роль / промпт<textarea id="verifier-role-prompt"></textarea></label>
-        <label>Критерии (JSON)<textarea id="verifier-criteria">[]</textarea></label>
-        <label>Опорные материалы<textarea id="verifier-reference-materials"></textarea></label>
-        <label>Output schema (JSON, опционально)<textarea id="verifier-output-schema"></textarea></label>
-        <div class="row">
-          <button id="verifier-save-btn">Сохранить</button>
-          <button id="verifier-reset-btn" class="secondary">Очистить</button>
-        </div>
-      </div>
-      <div class="card"><h2>Список</h2><div id="verifier-list"></div></div>
-    </section>
-
-    <section id="tab-pipelines" class="section">
-      <div class="card">
-        <h2>Пайплайн</h2>
-        <input type="hidden" id="pipeline-id">
-        <div class="grid">
-          <label>Название<input type="text" id="pipeline-name"></label>
-          <label>Диалоговая модель<select id="pipeline-dialog"></select></label>
-          <label>Проверяющая модель<select id="pipeline-verifier"></select></label>
-          <label>Статус<select id="pipeline-status">
-            <option value="draft">draft</option>
-            <option value="active">active</option>
-            <option value="archived">archived</option>
-          </select></label>
-          <label>Допустимые типы (через запятую)<input type="text" id="pipeline-file-types" value="txt,md,json,csv,py,ipynb,log,pdf,docx"></label>
-          <label>Max file size, bytes<input type="number" id="pipeline-max-file" value="10000000"></label>
-          <label>Max total, bytes<input type="number" id="pipeline-max-total" value="50000000"></label>
-          <label>Max files<input type="number" id="pipeline-max-files" value="20"></label>
-          <label>Default duration, s<input type="number" id="pipeline-duration" value="900"></label>
-        </div>
-        <label>Текст согласия<textarea id="pipeline-consent"></textarea></label>
-        <div class="row">
-          <button id="pipeline-save-btn">Сохранить</button>
-          <button id="pipeline-reset-btn" class="secondary">Очистить</button>
-        </div>
-      </div>
-      <div class="card"><h2>Список</h2><div id="pipeline-list"></div></div>
-    </section>
-
-    <section id="tab-links" class="section">
-      <div class="card">
-        <h2>Генерация ссылок</h2>
-        <label>Пайплайн<select id="link-pipeline"></select></label>
-        <div class="grid">
-          <label>Количество<input type="number" id="link-count" value="1" min="1" max="100"></label>
-          <label>Истекает (ISO, опционально)<input type="text" id="link-expires" placeholder="2026-12-31T18:00:00Z"></label>
-        </div>
-        <label>Метки студентов (через запятую, опционально)<input type="text" id="link-labels"></label>
-        <button id="link-generate-btn">Сгенерировать</button>
-      </div>
-      <div class="card"><h2>Сгенерированные ссылки</h2><div id="link-generated"></div></div>
-      <div class="card"><h2>Ссылки пайплайна</h2><div id="link-list"></div></div>
-    </section>
-
-    <section id="tab-metrics" class="section">
-      <div class="card"><h2>Метрики</h2><pre id="metrics-pre">Загрузка…</pre></div>
-    </section>
-
-    <section id="tab-audit" class="section">
-      <div class="card"><h2>Аудит</h2><div id="audit-list"></div></div>
-    </section>
-  </div>
-</main>
+<dialog id="modal" class="modal"></dialog>
 <script src="/static/admin.js"></script>
 </body>
 </html>

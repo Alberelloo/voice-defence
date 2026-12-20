@@ -1,21 +1,40 @@
 (() => {
+  const $ = (id) => document.getElementById(id);
   const token = location.pathname.split('/').filter(Boolean).pop();
-  const statusEl = document.getElementById('status');
-  const errorEl = document.getElementById('error');
-  const consentTextEl = document.getElementById('consent-text');
-  const consentCheckbox = document.getElementById('consent-checkbox');
-  const consentBtn = document.getElementById('consent-btn');
-  const allowedTypesEl = document.getElementById('allowed-types');
-  const fileLimitsEl = document.getElementById('file-limits');
-  const fileInput = document.getElementById('file-input');
-  const uploadStatusEl = document.getElementById('upload-status');
-  const fileListEl = document.getElementById('file-list');
-  const startBtn = document.getElementById('start-btn');
-  const interruptBtn = document.getElementById('interrupt-btn');
-  const finishBtn = document.getElementById('finish-btn');
-  const transcriptEl = document.getElementById('transcript');
-  const textInput = document.getElementById('text-input');
-  const sendTextBtn = document.getElementById('send-text-btn');
+
+  const errorBanner = $('error-banner');
+  const loadingView = $('loading-view');
+  const fatalView = $('fatal-view');
+  const fatalText = $('fatal-text');
+  const completedView = $('completed-view');
+  const wizardView = $('wizard-view');
+  const step1 = $('step-1');
+  const step2 = $('step-2');
+  const step3 = $('step-3');
+
+  const studentLabel = $('student-label');
+  const step1Pipeline = $('step1-pipeline');
+  const callPipelineName = $('call-pipeline-name');
+  const consentText = $('consent-text');
+  const consentCheckbox = $('consent-checkbox');
+  const consentBtn = $('consent-btn');
+  const fileLimits = $('file-limits');
+  const allowedTypes = $('allowed-types');
+  const uploadArea = $('upload-area');
+  const lockedNote = $('files-locked');
+  const dropzone = $('dropzone');
+  const fileInput = $('file-input');
+  const uploadProgress = $('upload-progress');
+  const fileList = $('file-list');
+  const startBtn = $('start-btn');
+  const transcript = $('transcript');
+  const statusEl = $('status');
+  const micHint = $('mic-hint');
+  const finishBtn = $('finish-btn');
+  const textInput = $('text-input');
+  const sendTextBtn = $('send-text-btn');
+  const retryBox = $('retry-box');
+  const retryBtn = $('retry-btn');
 
   let pageData = null;
   let ws = null;
@@ -25,15 +44,28 @@
   let captureProcessor = null;
   let captureGain = null;
   let capturing = false;
+  let callActive = false;
+  let finishing = false;
+  let finished = false;
+  let discardAgent = false;
   let nextPlayTime = 0;
   let activeSources = [];
   let pendingStudent = null;
   let pendingAgent = null;
-  let callActive = false;
+  let currentStep = 1;
 
-  function setStatus(text) { statusEl.textContent = text; }
-  function showError(text) { errorEl.textContent = text; errorEl.classList.remove('hidden'); }
-  function clearError() { errorEl.textContent = ''; errorEl.classList.add('hidden'); }
+  function setStatus(text, tone = '') {
+    statusEl.textContent = text;
+    statusEl.className = `status-pill ${tone}`.trim();
+  }
+  function showError(text) {
+    errorBanner.textContent = text;
+    errorBanner.classList.remove('hidden');
+  }
+  function clearError() {
+    errorBanner.textContent = '';
+    errorBanner.classList.add('hidden');
+  }
 
   async function api(path, options = {}) {
     const resp = await fetch(path, options);
@@ -46,115 +78,235 @@
     return data;
   }
 
-  function uploadAllowed() {
-    return !!(pageData && pageData.consent_accepted &&
-      pageData.link && (pageData.link.status === 'created' || pageData.link.status === 'opened'));
+  function formatBytes(bytes) {
+    const n = Number(bytes || 0);
+    if (n < 1024) return `${n} Б`;
+    if (n < 1024 * 1024) return `${Math.round(n / 1024)} КБ`;
+    return `${(n / 1024 / 1024).toFixed(1)} МБ`;
+  }
+  function mb(bytes) {
+    const n = Number(bytes || 0) / 1_000_000;
+    return Number.isInteger(n) ? `${n} МБ` : `${n.toFixed(1)} МБ`;
   }
 
+  function showFatal(text) {
+    fatalText.textContent = text;
+    loadingView.classList.add('hidden');
+    wizardView.classList.add('hidden');
+    completedView.classList.add('hidden');
+    fatalView.classList.remove('hidden');
+  }
+  function showCompleted() {
+    loadingView.classList.add('hidden');
+    wizardView.classList.add('hidden');
+    fatalView.classList.add('hidden');
+    completedView.classList.remove('hidden');
+    window.scrollTo({ top: 0, behavior: 'smooth' });
+  }
+  function setStep(step) {
+    currentStep = step;
+    [step1, step2, step3].forEach((el, index) => {
+      el.classList.toggle('hidden', index + 1 !== step);
+    });
+    document.querySelectorAll('.steps .step').forEach((el) => {
+      const n = Number(el.dataset.step);
+      el.classList.toggle('active', n === step);
+      el.classList.toggle('done', n < step);
+    });
+    wizardView.classList.remove('hidden');
+  }
+
+  function uploadAllowed() {
+    return !!(pageData && pageData.consent_accepted && pageData.link &&
+      (pageData.link.status === 'created' || pageData.link.status === 'opened'));
+  }
   function canStart() {
     return !!(pageData && pageData.consent_accepted && pageData.link &&
-      (pageData.link.status === 'opened' || pageData.link.status === 'in_progress'));
+      (pageData.link.status === 'opened' || pageData.link.status === 'in_progress') && !finished);
   }
-
   function updateControls() {
     if (!pageData) return;
-    startBtn.disabled = callActive || !canStart();
-    interruptBtn.disabled = !callActive;
-    finishBtn.disabled = !callActive;
-    fileInput.disabled = !uploadAllowed();
+    startBtn.disabled = !canStart() || callActive || finished;
+    finishBtn.disabled = !callActive || finishing || finished;
+    uploadArea.classList.toggle('hidden', !uploadAllowed());
+    lockedNote.classList.toggle('hidden', uploadAllowed());
+    if (!uploadAllowed() && pageData.link) {
+      lockedNote.textContent = pageData.link.status === 'in_progress'
+        ? 'Материалы уже приняты. Нажмите «Начать голосовую защиту результатов», чтобы продолжить.'
+        : 'Материалы уже приняты.';
+    }
   }
 
   async function loadPage() {
+    clearError();
     try {
       pageData = await api(`/api/v1/student/${token}`);
     } catch (err) {
-      setStatus('Ошибка');
-      showError(err.message);
+      showFatal(err.message);
       return;
     }
-    consentTextEl.textContent = pageData.pipeline.consent_text || '';
-    allowedTypesEl.textContent = (pageData.pipeline.allowed_file_types || []).join(', ');
-    fileLimitsEl.textContent = `до ${pageData.pipeline.max_files} файлов, ` +
-      `${Math.round((pageData.pipeline.max_file_size_bytes || 0) / 1024 / 1024)} МБ на файл, ` +
-      `${Math.round((pageData.pipeline.max_total_bytes || 0) / 1024 / 1024)} МБ всего`;
+    loadingView.classList.add('hidden');
+    if (pageData.link.status === 'completed') {
+      showCompleted();
+      return;
+    }
+
+    const pipeline = pageData.pipeline || {};
+    const label = (pageData.student_label || '').trim() || 'студент';
+    studentLabel.textContent = label;
+    step1Pipeline.textContent = pipeline.name || 'Голосовая защита';
+    callPipelineName.textContent = pipeline.name || '';
+    consentText.textContent = pipeline.consent_text || '';
+    allowedTypes.textContent = `Форматы: ${(pipeline.allowed_file_types || []).join(', ')}`;
+    fileLimits.textContent =
+      `До ${pipeline.max_files || 0} файлов · ${mb(pipeline.max_file_size_bytes)} на файл · ` +
+      `${mb(pipeline.max_total_bytes)} всего`;
+
     if (pageData.consent_accepted) {
       consentCheckbox.checked = true;
       consentCheckbox.disabled = true;
       consentBtn.disabled = true;
       consentBtn.textContent = 'Согласие принято';
     }
-    if (pageData.link.status === 'completed') {
-      setStatus('Защита завершена');
-      appendSystem('Сессия уже завершена.');
-    } else if (pageData.link.status === 'in_progress') {
-      setStatus('Сессия активна — можно продолжить');
-    } else {
-      setStatus('Готово к сдаче');
-    }
+
     updateControls();
-    await refreshFiles();
+    if (pageData.consent_accepted) {
+      setStep(2);
+      await refreshFiles();
+    } else {
+      setStep(1);
+    }
   }
 
   async function refreshFiles() {
     try {
       const data = await api(`/api/v1/student/${token}/files`);
-      fileListEl.innerHTML = '';
+      fileList.innerHTML = '';
+      if (!data.items.length) {
+        const empty = document.createElement('p');
+        empty.className = 'muted';
+        empty.textContent = 'Файлы пока не загружены.';
+        fileList.appendChild(empty);
+        return;
+      }
       for (const file of data.items) {
-        const li = document.createElement('li');
-        li.className = 'file-item';
-        const name = document.createElement('span');
-        name.textContent = `${file.name} (${file.kind}, ${file.size_bytes} Б)`;
-        li.appendChild(name);
+        const row = document.createElement('div');
+        row.className = 'file-item';
+
+        const icon = document.createElement('div');
+        icon.className = 'file-icon';
+        const ext = (file.name.split('.').pop() || '?').slice(0, 4).toUpperCase();
+        icon.textContent = ext;
+
+        const info = document.createElement('div');
+        info.className = 'file-info';
+        const name = document.createElement('div');
+        name.className = 'file-name';
+        name.textContent = file.name;
+        const meta = document.createElement('div');
+        meta.className = 'file-meta';
+        meta.textContent = `${file.kind} · ${formatBytes(file.size_bytes)}`;
+        info.append(name, meta);
+        row.append(icon, info);
+
         if (uploadAllowed()) {
           const del = document.createElement('button');
-          del.className = 'danger';
+          del.className = 'file-remove';
+          del.type = 'button';
           del.textContent = 'Удалить';
           del.addEventListener('click', async () => {
             if (!confirm('Удалить файл?')) return;
-            try { await api(`/api/v1/student/${token}/files/${file.id}`, { method: 'DELETE' }); await refreshFiles(); }
-            catch (err) { showError(err.message); }
+            try {
+              await api(`/api/v1/student/${token}/files/${file.id}`, { method: 'DELETE' });
+              await refreshFiles();
+            } catch (err) { showError(err.message); }
           });
-          li.appendChild(del);
+          row.appendChild(del);
         }
-        fileListEl.appendChild(li);
+        fileList.appendChild(row);
       }
     } catch (err) {
       showError(err.message);
     }
   }
 
+  async function uploadFiles(files) {
+    if (!files.length) return;
+    if (!uploadAllowed()) {
+      showError('Загрузка материалов сейчас недоступна.');
+      return;
+    }
+    clearError();
+    let uploaded = 0;
+    try {
+      for (const file of files) {
+        uploadProgress.textContent = `Загрузка ${uploaded + 1} из ${files.length}: ${file.name}`;
+        const form = new FormData();
+        form.append('file', file);
+        await api(`/api/v1/student/${token}/files`, { method: 'POST', body: form });
+        uploaded += 1;
+      }
+      uploadProgress.textContent = uploaded === files.length
+        ? 'Файлы загружены.'
+        : `Загружено ${uploaded} из ${files.length}.`;
+      await refreshFiles();
+    } catch (err) {
+      uploadProgress.textContent = '';
+      showError(err.message);
+    } finally {
+      fileInput.value = '';
+    }
+  }
+
+  // ---------- consent ----------
+  consentCheckbox.addEventListener('change', () => {
+    consentBtn.disabled = !consentCheckbox.checked;
+  });
   consentBtn.addEventListener('click', async () => {
-    if (!consentCheckbox.checked) { showError('Нужно отметить согласие'); return; }
+    clearError();
+    if (!consentCheckbox.checked) return;
     try {
       await api(`/api/v1/student/${token}/consent`, { method: 'POST' });
       pageData.consent_accepted = true;
       consentCheckbox.disabled = true;
       consentBtn.disabled = true;
       consentBtn.textContent = 'Согласие принято';
-      clearError();
+      setStep(2);
       updateControls();
+      await refreshFiles();
     } catch (err) { showError(err.message); }
   });
 
-  fileInput.addEventListener('change', async () => {
-    const files = Array.from(fileInput.files || []);
-    if (!files.length) return;
-    uploadStatusEl.textContent = 'Загрузка…';
-    try {
-      for (const file of files) {
-        const fd = new FormData();
-        fd.append('file', file);
-        await api(`/api/v1/student/${token}/files`, { method: 'POST', body: fd });
-      }
-      uploadStatusEl.textContent = 'Загружено';
-      fileInput.value = '';
-      await refreshFiles();
-    } catch (err) {
-      uploadStatusEl.textContent = '';
-      showError(err.message);
+  // ---------- files ----------
+  dropzone.addEventListener('click', () => {
+    if (uploadAllowed()) fileInput.click();
+  });
+  dropzone.addEventListener('keydown', (event) => {
+    if ((event.key === 'Enter' || event.key === ' ') && uploadAllowed()) {
+      event.preventDefault();
+      fileInput.click();
     }
   });
+  ['dragenter', 'dragover'].forEach((name) => {
+    dropzone.addEventListener(name, (event) => {
+      event.preventDefault();
+      dropzone.classList.add('dragging');
+    });
+  });
+  ['dragleave', 'drop'].forEach((name) => {
+    dropzone.addEventListener(name, (event) => {
+      event.preventDefault();
+      dropzone.classList.remove('dragging');
+    });
+  });
+  dropzone.addEventListener('drop', (event) => {
+    uploadFiles(Array.from(event.dataTransfer.files || []));
+  });
+  fileInput.addEventListener('change', () => {
+    uploadFiles(Array.from(fileInput.files || []));
+  });
 
+  // ---------- audio helpers ----------
   function downsampleBuffer(buffer, inputRate, outputRate) {
     if (inputRate === outputRate) return buffer;
     const ratio = inputRate / outputRate;
@@ -172,7 +324,6 @@
     }
     return result;
   }
-
   function floatTo16BitPCM(input) {
     const out = new Int16Array(input.length);
     for (let i = 0; i < input.length; i++) {
@@ -181,7 +332,6 @@
     }
     return out;
   }
-
   function arrayBufferToBase64(buffer) {
     const bytes = new Uint8Array(buffer);
     let binary = '';
@@ -191,14 +341,12 @@
     }
     return btoa(binary);
   }
-
   function base64ToInt16(b64) {
     const binary = atob(b64);
     const bytes = new Uint8Array(binary.length);
     for (let i = 0; i < binary.length; i++) bytes[i] = binary.charCodeAt(i);
     return new Int16Array(bytes.buffer);
   }
-
   async function ensureAudioCtx() {
     if (!audioCtx) {
       const Ctx = window.AudioContext || window.webkitAudioContext;
@@ -207,21 +355,29 @@
     if (audioCtx.state === 'suspended') await audioCtx.resume();
     return audioCtx;
   }
-
-  async function startCapture() {
-    if (capturing) return;
+  async function prepareMicrophone() {
     if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) {
-      showError('Микрофон не поддерживается браузером. Используйте текстовый ввод.');
-      return;
+      return false;
     }
     try {
-      micStream = await navigator.mediaDevices.getUserMedia({
-        audio: { echoCancellation: true, noiseSuppression: true, autoGainControl: true, channelCount: 1 }
-      });
+      if (!micStream) {
+        micStream = await navigator.mediaDevices.getUserMedia({
+          audio: {
+            echoCancellation: true,
+            noiseSuppression: true,
+            autoGainControl: true,
+            channelCount: 1,
+          },
+        });
+      }
+      await ensureAudioCtx();
+      return true;
     } catch (err) {
-      showError('Нет доступа к микрофону: ' + err.message + '. Можно отвечать текстом.');
-      return;
+      return false;
     }
+  }
+  async function startCapture() {
+    if (capturing || !micStream) return;
     const ctx = await ensureAudioCtx();
     captureSource = ctx.createMediaStreamSource(micStream);
     captureProcessor = ctx.createScriptProcessor(4096, 1, 1);
@@ -239,7 +395,6 @@
       ws.send(JSON.stringify({ type: 'audio', data: arrayBufferToBase64(pcm.buffer) }));
     };
   }
-
   function stopCapture() {
     capturing = false;
     if (captureProcessor) {
@@ -248,19 +403,33 @@
     }
     if (captureSource) { try { captureSource.disconnect(); } catch (_) {} }
     if (captureGain) { try { captureGain.disconnect(); } catch (_) {} }
-    if (micStream) { micStream.getTracks().forEach(t => t.stop()); }
+    if (micStream) {
+      micStream.getTracks().forEach((track) => track.stop());
+    }
     captureProcessor = null;
     captureSource = null;
     captureGain = null;
     micStream = null;
   }
-
   function stopPlayback() {
-    for (const src of activeSources) { try { src.stop(); } catch (_) {} }
+    for (const source of activeSources) {
+      try { source.stop(); } catch (_) {}
+    }
     activeSources = [];
     nextPlayTime = 0;
   }
-
+  function agentIsPlaying() {
+    return activeSources.length > 0 || (audioCtx && nextPlayTime > audioCtx.currentTime + 0.05);
+  }
+  function bargeInFromUserSpeech() {
+    stopPlayback();
+    discardAgent = true;
+    if (pendingAgent) {
+      markInterrupted(pendingAgent);
+      pendingAgent = null;
+    }
+    setStatus('Слушаю вас…');
+  }
   function playAgentAudio(msg) {
     if (!audioCtx) return;
     try {
@@ -277,145 +446,260 @@
       source.start(start);
       nextPlayTime = start + buffer.duration;
       activeSources.push(source);
-      source.onended = () => { activeSources = activeSources.filter(s => s !== source); };
+      source.onended = () => { activeSources = activeSources.filter((s) => s !== source); };
     } catch (err) {
       console.warn('Audio playback error', err);
     }
   }
 
-  function appendMessage(role, text) {
-    const el = document.createElement('div');
-    el.className = `msg ${role}`;
-    el.textContent = text;
-    transcriptEl.appendChild(el);
-    transcriptEl.scrollTop = transcriptEl.scrollHeight;
-    return el;
+  // ---------- transcript ----------
+  function scrollTranscript() {
+    transcript.scrollTop = transcript.scrollHeight;
   }
-
-  function appendSystem(text) { appendMessage('system', text); }
-
-  function setPending(role, text) {
-    const key = role === 'student' ? 'pendingStudent' : 'pendingAgent';
-    let el = role === 'student' ? pendingStudent : pendingAgent;
-    if (!el) {
-      el = appendMessage(role, text);
-      if (role === 'student') pendingStudent = el; else pendingAgent = el;
-    } else {
-      el.textContent = text;
+  function createBubble(role) {
+    const root = document.createElement('div');
+    root.className = `bubble ${role}`;
+    const meta = document.createElement('div');
+    meta.className = 'bubble-meta';
+    meta.textContent = role === 'student' ? 'Вы' : 'Экзаменатор';
+    const text = document.createElement('div');
+    text.className = 'bubble-text';
+    root.append(meta, text);
+    transcript.appendChild(root);
+    scrollTranscript();
+    return { root, meta, textEl: text, text: '' };
+  }
+  function pendingFor(role) {
+    return role === 'student' ? pendingStudent : pendingAgent;
+  }
+  function setPendingFor(role, value) {
+    if (role === 'student') pendingStudent = value;
+    else pendingAgent = value;
+  }
+  function appendPending(role, delta) {
+    if (!delta) return;
+    let pending = pendingFor(role);
+    if (!pending) {
+      pending = createBubble(role);
+      setPendingFor(role, pending);
     }
-    transcriptEl.scrollTop = transcriptEl.scrollHeight;
+    pending.text += delta;
+    pending.textEl.textContent = pending.text;
+    scrollTranscript();
+  }
+  function finalizePending(role, fullText) {
+    let pending = pendingFor(role);
+    if (!pending) {
+      pending = createBubble(role);
+      setPendingFor(role, pending);
+    }
+    if (fullText) pending.text = fullText;
+    pending.textEl.textContent = pending.text;
+    if (!pending.text) {
+      pending.root.remove();
+    }
+    setPendingFor(role, null);
+    scrollTranscript();
+  }
+  function appendComplete(role, text) {
+    const bubble = createBubble(role);
+    bubble.text = text;
+    bubble.textEl.textContent = text;
+    scrollTranscript();
+  }
+  function markInterrupted(bubble) {
+    if (!bubble) return;
+    bubble.root.classList.add('bubble-interrupted');
+    const note = document.createElement('span');
+    note.className = 'bubble-note';
+    note.textContent = 'прервано';
+    bubble.meta.appendChild(note);
+  }
+  function resetConversation() {
+    transcript.innerHTML = '';
+    pendingStudent = null;
+    pendingAgent = null;
+    discardAgent = false;
+    nextPlayTime = 0;
   }
 
-  function finalizePending(role, text) {
-    let el = role === 'student' ? pendingStudent : pendingAgent;
-    if (!el) el = appendMessage(role, text);
-    else el.textContent = text;
-    if (role === 'student') pendingStudent = null; else pendingAgent = null;
-    transcriptEl.scrollTop = transcriptEl.scrollHeight;
+  // ---------- websocket ----------
+  function openSocket() {
+    const proto = location.protocol === 'https:' ? 'wss' : 'ws';
+    ws = new WebSocket(`${proto}://${location.host}/ws/student/${token}/call`);
+    callActive = true;
+    finishing = false;
+    finishBtn.disabled = true;
+    retryBox.classList.add('hidden');
+    setStatus('Подключение…');
+    micHint.textContent = micStream
+      ? 'Говорите обычным голосом. Экзаменатор сам поймёт, когда вы закончили.'
+      : 'Микрофон недоступен — можно отвечать текстом.';
+
+    ws.onopen = () => {
+      ws.send(JSON.stringify({ type: 'start' }));
+    };
+    ws.onmessage = (event) => {
+      try { handleMessage(JSON.parse(event.data)); } catch (err) { console.error(err); }
+    };
+    ws.onerror = () => {
+      showError('Ошибка соединения. Попробуйте начать защиту ещё раз.');
+    };
+    ws.onclose = (event) => {
+      const wasFinished = finished;
+      stopCapture();
+      stopPlayback();
+      callActive = false;
+      finishing = false;
+      finishBtn.disabled = true;
+      if (wasFinished) return;
+      if (event.code === 4401 || event.code === 4409) {
+        setStatus('Недоступно', 'error');
+        showFatal('Ссылка недоступна или защита уже завершена.');
+      } else {
+        setStatus('Соединение прервано', 'warn');
+        retryBox.classList.remove('hidden');
+      }
+    };
   }
 
   function handleMessage(msg) {
     switch (msg.type) {
       case 'session_created':
+        callActive = true;
+        finishBtn.disabled = false;
         setStatus('Соединение установлено');
         startCapture();
         break;
       case 'ready':
-        setStatus('Можно говорить');
+        setStatus('Можно говорить', 'ok');
         break;
       case 'user_transcript':
+        if (agentIsPlaying() || pendingAgent) bargeInFromUserSpeech();
         if (msg.final) finalizePending('student', msg.text || '');
-        else setPending('student', msg.text || '');
+        else appendPending('student', msg.text || '');
         break;
       case 'agent_text':
+        if (discardAgent) break;
         if (msg.final) finalizePending('agent', msg.text || '');
-        else setPending('agent', msg.text || '');
+        else appendPending('agent', msg.text || '');
         break;
       case 'agent_audio':
-        playAgentAudio(msg);
+        if (!discardAgent) playAgentAudio(msg);
+        break;
+      case 'agent_turn_start':
+        stopPlayback();
+        discardAgent = false;
+        if (pendingAgent) finalizePending('agent', null);
+        setStatus('Экзаменатор отвечает…');
+        break;
+      case 'agent_turn_end':
+        if (pendingAgent) finalizePending('agent', null);
+        setStatus('Ваша очередь', 'ok');
         break;
       case 'interrupted':
-        setStatus('Агент остановлен');
-        break;
-      case 'error':
-        showError(`${msg.code || 'error'}: ${msg.message || ''}`);
+        stopPlayback();
+        discardAgent = true;
+        if (pendingAgent) {
+          markInterrupted(pendingAgent);
+          pendingAgent = null;
+        }
+        setStatus('Слушаю вас…');
         break;
       case 'finished':
-        if (pageData && pageData.link) pageData.link.status = 'completed';
-        setStatus('Защита завершена');
+        finished = true;
+        finishing = false;
+        callActive = false;
         stopCapture();
         stopPlayback();
-        callActive = false;
-        updateControls();
-        if (ws) { try { ws.close(); } catch (_) {} }
+        finishBtn.disabled = true;
+        setStatus('Защита завершена', 'ok');
+        setTimeout(() => {
+          try { if (ws) ws.close(); } catch (_) {}
+          showCompleted();
+        }, 350);
+        break;
+      case 'error':
+        showError(`${msg.code || 'error'}: ${msg.message || 'Не удалось продолжить диалог'}`);
+        setStatus('Ошибка', 'error');
         break;
       default:
         break;
     }
   }
 
-  async function startCall() {
+  async function beginDefense() {
     clearError();
-    if (!pageData.consent_accepted) { showError('Сначала примите согласие'); return; }
-    await ensureAudioCtx();
-    const proto = location.protocol === 'https:' ? 'wss' : 'ws';
-    ws = new WebSocket(`${proto}://${location.host}/ws/student/${token}/call`);
-    callActive = true;
-    updateControls();
-    ws.onopen = () => {
-      setStatus('Подключение…');
-      ws.send(JSON.stringify({ type: 'start' }));
-    };
-    ws.onmessage = (event) => {
-      try { handleMessage(JSON.parse(event.data)); } catch (err) { console.error(err); }
-    };
-    ws.onerror = () => showError('Ошибка WebSocket');
-    ws.onclose = (event) => {
-      stopCapture();
-      stopPlayback();
-      if (callActive) {
-        callActive = false;
-        if (event.code === 4401 || event.code === 4409) {
-          showError(`Ссылка недоступна (код ${event.code})`);
-        }
-        updateControls();
-        setStatus(`Соединение закрыто (${event.code})`);
-      }
-    };
+    if (!canStart()) {
+      showError('Сейчас нельзя начать защиту: проверьте согласие и статус ссылки.');
+      return;
+    }
+    if (callActive || ws) return;
+    finished = false;
+    finishing = false;
+    discardAgent = false;
+    resetConversation();
+    setStep(3);
+    finishBtn.disabled = true;
+    setStatus('Подключение…');
+    retryBox.classList.add('hidden');
+
+    const micOk = await prepareMicrophone();
+    if (!micOk) {
+      showError('Нет доступа к микрофону. Можно отвечать текстом — откройте «Ответить текстом».');
+    }
+    openSocket();
   }
 
-  startBtn.addEventListener('click', startCall);
-
-  interruptBtn.addEventListener('click', () => {
-    stopPlayback();
-    if (ws && ws.readyState === WebSocket.OPEN) ws.send(JSON.stringify({ type: 'interrupt' }));
-    setStatus('Перебито');
-  });
+  startBtn.addEventListener('click', beginDefense);
 
   finishBtn.addEventListener('click', () => {
-    if (ws && ws.readyState === WebSocket.OPEN) {
-      ws.send(JSON.stringify({ type: 'finish' }));
-      setStatus('Завершение…');
-    }
+    if (!ws || ws.readyState !== WebSocket.OPEN || finishing || finished) return;
+    finishing = true;
+    finishBtn.disabled = true;
+    setStatus('Завершаем…');
+    ws.send(JSON.stringify({ type: 'finish' }));
     stopCapture();
     stopPlayback();
-    interruptBtn.disabled = true;
-    finishBtn.disabled = true;
   });
 
-  sendTextBtn.addEventListener('click', () => sendText());
+  sendTextBtn.addEventListener('click', sendText);
   textInput.addEventListener('keydown', (event) => {
-    if (event.key === 'Enter') { event.preventDefault(); sendText(); }
+    if (event.key === 'Enter') {
+      event.preventDefault();
+      sendText();
+    }
   });
-
   function sendText() {
     const text = textInput.value.trim();
     if (!text) return;
-    if (!ws || ws.readyState !== WebSocket.OPEN) { showError('Соединение не установлено'); return; }
+    if (!ws || ws.readyState !== WebSocket.OPEN || finished) {
+      showError('Соединение ещё не установлено.');
+      return;
+    }
+    if (pendingStudent) finalizePending('student', null);
     ws.send(JSON.stringify({ type: 'text', text }));
-    appendMessage('student', text);
+    appendComplete('student', text);
     textInput.value = '';
   }
+
+  retryBtn.addEventListener('click', () => {
+    clearError();
+    retryBox.classList.add('hidden');
+    if (ws) {
+      ws.onclose = null;
+      ws.onmessage = null;
+      ws.onerror = null;
+      try { ws.close(); } catch (_) {}
+    }
+    ws = null;
+    callActive = false;
+    finishing = false;
+    finishBtn.disabled = true;
+    setStep(2);
+    updateControls();
+    refreshFiles();
+  });
 
   loadPage();
 })();

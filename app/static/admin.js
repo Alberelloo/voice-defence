@@ -1,29 +1,130 @@
 (() => {
   const $ = (id) => document.getElementById(id);
-  const errorEl = $('error');
-  const statusEl = $('status');
-  const loginSection = $('login-section');
-  const appEl = $('app');
+  const modal = $('modal');
+
+  const ALL_TYPES = ['txt', 'md', 'csv', 'log', 'py', 'json', 'ipynb', 'pdf', 'docx'];
+  const DEFAULT_CONSENT = 'Я согласен(на) на запись голоса и обработку загруженных материалов для целей учебной защиты.';
+  const STATUS_LABELS = {
+    draft: 'черновик',
+    active: 'активна',
+    archived: 'в архиве',
+    created: 'создана',
+    opened: 'открыта',
+    in_progress: 'в процессе',
+    completed: 'завершена',
+    failed: 'ошибка',
+    revoked: 'отозвана',
+    expired: 'истекла',
+    finalized: 'финализирована',
+  };
+  const VIEW_META = {
+    overview: { title: 'Обзор', subtitle: 'Сводка по защитам, стоимости и последним действиям' },
+    pipelines: { title: 'Пайплайны', subtitle: 'Связки моделей и условия проведения защиты' },
+    models: { title: 'Модели', subtitle: 'Экзаменатор и проверяющий' },
+    links: { title: 'Ссылки', subtitle: 'Индивидуальные ссылки для студентов' },
+    sessions: { title: 'Сессии', subtitle: 'Завершённые и текущие защиты' },
+  };
 
   let token = localStorage.getItem('vd_admin_token') || '';
+  let currentView = 'overview';
+  let modelTab = 'dialog';
+  let preferredLinkPipeline = null;
+
   let dialogModels = [];
   let verifierModels = [];
   let pipelines = [];
+  let sessions = [];
+  let sessionList = [];
+  let auditItems = [];
+  let llmProviders = [];
+  let metrics = null;
   let currentSession = null;
-  let activeTab = 'sessions';
 
+  // ---------- generic helpers ----------
   function esc(value) {
     return String(value == null ? '' : value).replace(/[&<>"']/g, (c) => ({
-      '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;'
+      '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;',
     }[c]));
   }
-  function showError(message) { errorEl.textContent = message; errorEl.classList.remove('hidden'); }
-  function clearError() { errorEl.textContent = ''; errorEl.classList.add('hidden'); }
-  function setStatus(text) { statusEl.textContent = text; }
+  function statusBadge(raw) {
+    const label = STATUS_LABELS[raw] || raw || '—';
+    return `<span class="badge ${esc(raw)}">${esc(label)}</span>`;
+  }
+  function providerBadge(provider) {
+    return `<span class="badge">${esc(provider || '—')}</span>`;
+  }
+  function formatDateTime(value) {
+    if (!value) return '—';
+    const d = new Date(value);
+    if (Number.isNaN(d.getTime())) return value;
+    return d.toLocaleString('ru-RU', { day: '2-digit', month: 'short', hour: '2-digit', minute: '2-digit' });
+  }
+  function formatDuration(seconds) {
+    const s = Number(seconds || 0);
+    if (s < 60) return `${Math.round(s)} с`;
+    const min = Math.floor(s / 60);
+    if (min < 60) return `${min} мин`;
+    return `${Math.floor(min / 60)} ч ${min % 60} мин`;
+  }
+  function formatMoney(value) {
+    const n = Number(value || 0);
+    return n === 0 ? '0' : n.toFixed(2);
+  }
+  function formatBytes(bytes) {
+    const n = Number(bytes || 0);
+    if (n < 1024) return `${n} Б`;
+    if (n < 1024 * 1024) return `${Math.round(n / 1024)} КБ`;
+    return `${(n / 1024 / 1024).toFixed(1)} МБ`;
+  }
+  function bytesFromMb(value) {
+    return Math.round(Number(value || 0) * 1_000_000);
+  }
+  function mbFromBytes(value) {
+    return Math.round((Number(value || 0) / 1_000_000) * 10) / 10;
+  }
+  function pipelineById(id) { return pipelines.find((p) => p.id === id); }
+  function dialogById(id) { return dialogModels.find((m) => m.id === id); }
+  function verifierById(id) { return verifierModels.find((m) => m.id === id); }
+  function pipelineName(id) { return (pipelineById(id) || {}).name || id; }
+  function dialogName(id) { return (dialogById(id) || {}).name || id; }
+  function verifierName(id) { return (verifierById(id) || {}).name || id; }
+
+  function closeModal() {
+    if (modal.open) modal.close();
+  }
+  function openModalHtml(html, { wide = false } = {}) {
+    modal.innerHTML = `<div class="modal-card">${html}</div>`;
+    modal.classList.toggle('modal-wide', wide);
+    if (!modal.open) modal.showModal();
+  }
+  function modalHeader(title, subtitle = '') {
+    return `<div class="modal-head"><div><h2>${esc(title)}</h2>${subtitle ? `<p class="muted small">${esc(subtitle)}</p>` : ''}</div><button type="button" class="modal-close" data-modal-close aria-label="Закрыть">×</button></div>`;
+  }
+  function setModalError(message) {
+    const el = $('modal-error');
+    if (!el) return;
+    el.textContent = message || '';
+    el.classList.toggle('hidden', !message);
+  }
+  function showError(message) {
+    const el = $('error-banner');
+    el.textContent = message;
+    el.classList.remove('hidden');
+  }
+  function clearError() {
+    const el = $('error-banner');
+    el.textContent = '';
+    el.classList.add('hidden');
+  }
+  function showLoginError(message) {
+    const el = $('login-error');
+    el.textContent = message;
+    el.classList.toggle('hidden', !message);
+  }
 
   async function api(path, method = 'GET', body = null) {
     const headers = {};
-    if (token) headers['Authorization'] = `Bearer ${token}`;
+    if (token) headers.Authorization = `Bearer ${token}`;
     const init = { method, headers };
     if (body !== null) {
       headers['Content-Type'] = 'application/json';
@@ -34,7 +135,7 @@
     try { data = await resp.json(); } catch (_) {}
     if (resp.status === 401 && token) {
       logout();
-      throw new Error('Сессия истекла, войдите заново');
+      throw new Error('Сессия истекла, войдите снова');
     }
     if (!resp.ok) {
       const msg = (data && data.error && data.error.message) || `HTTP ${resp.status}`;
@@ -56,538 +157,1023 @@
     return await resp.blob();
   }
 
+  // ---------- auth ----------
+  function showLogin() {
+    $('login-view').classList.remove('hidden');
+    $('app-view').classList.add('hidden');
+  }
+  function showApp() {
+    $('login-view').classList.add('hidden');
+    $('app-view').classList.remove('hidden');
+  }
   function logout() {
     token = '';
     localStorage.removeItem('vd_admin_token');
-    appEl.classList.add('hidden');
-    loginSection.classList.remove('hidden');
-    setStatus('Не авторизован');
+    closeModal();
+    showLogin();
+    showLoginError('');
+    $('login-password').value = '';
   }
-
-  async function login() {
-    clearError();
-    const email = $('login-email').value.trim();
-    const password = $('login-password').value;
+  async function login(email, password) {
+    const data = await api('/api/v1/admin/login', 'POST', { email, password });
+    token = data.token;
+    localStorage.setItem('vd_admin_token', token);
+  }
+  async function boot() {
     try {
-      const data = await api('/api/v1/admin/login', 'POST', { email, password });
-      token = data.token;
-      localStorage.setItem('vd_admin_token', token);
-      await showApp();
-    } catch (err) { showError(err.message); }
+      const me = await api('/api/v1/admin/me');
+      $('admin-email').textContent = me.email || '';
+      showApp();
+      await loadAll();
+    } catch (err) {
+      showLogin();
+      showLoginError(err.message || 'Не удалось войти');
+    }
   }
 
-  async function showApp() {
-    loginSection.classList.add('hidden');
-    appEl.classList.remove('hidden');
-    setStatus('Авторизован');
-    await loadAll();
-  }
-
+  // ---------- data ----------
   async function loadAll() {
     clearError();
+    $('refresh-btn').disabled = true;
     try {
-      await loadDialogModels();
-      await loadVerifierModels();
-      await loadPipelines();
-      await loadLinks();
-      await loadSessions();
-      await loadMetrics();
-      await loadAudit();
-    } catch (err) { showError(err.message); }
+      const [d, v, p, s, a, m, llm] = await Promise.all([
+        api('/api/v1/admin/dialog-models?limit=100'),
+        api('/api/v1/admin/verifier-models?limit=100'),
+        api('/api/v1/admin/pipelines?limit=100'),
+        api('/api/v1/admin/sessions?limit=100'),
+        api('/api/v1/admin/audit?limit=50'),
+        api('/api/v1/admin/metrics'),
+        api('/api/v1/admin/llm-providers'),
+      ]);
+      dialogModels = d.items || [];
+      verifierModels = v.items || [];
+      pipelines = p.items || [];
+      sessions = s.items || [];
+      auditItems = a.items || [];
+      metrics = m || {};
+      llmProviders = llm.providers || [];
+      if (currentView === 'sessions') {
+        await loadSessionsFiltered();
+      } else {
+        renderCurrentView();
+      }
+    } catch (err) {
+      showError(err.message);
+    } finally {
+      $('refresh-btn').disabled = false;
+    }
   }
 
-  function switchTab(name) {
-    activeTab = name;
-    document.querySelectorAll('.tabs button[data-tab]').forEach((b) => {
-      b.classList.toggle('active', b.dataset.tab === name);
+  function setView(name) {
+    if (!VIEW_META[name]) return;
+    currentView = name;
+    document.querySelectorAll('.nav-item').forEach((btn) => {
+      btn.classList.toggle('active', btn.dataset.nav === name);
     });
-    document.querySelectorAll('.section').forEach((s) => {
-      s.classList.toggle('active', s.id === `tab-${name}`);
+    document.querySelectorAll('.view').forEach((view) => {
+      view.classList.toggle('active', view.id === `view-${name}`);
     });
+    $('page-title').textContent = VIEW_META[name].title;
+    $('page-subtitle').textContent = VIEW_META[name].subtitle;
+    clearError();
   }
 
-  // ---------- dialog models ----------
-  async function loadDialogModels() {
-    const data = await api('/api/v1/admin/dialog-models?limit=100');
-    dialogModels = data.items || [];
-    renderDialogList();
-  }
-  function renderDialogList() {
-    const el = $('dialog-list');
-    if (!dialogModels.length) { el.textContent = 'Нет диалоговых моделей'; return; }
-    let html = '<table><tr><th>Название</th><th>Провайдер</th><th>Голос</th><th>Версия</th><th></th></tr>';
-    for (const m of dialogModels) {
-      html += `<tr><td>${esc(m.name)}</td><td>${esc(m.provider)}</td><td>${esc(m.voice)}</td><td>${m.version}</td>` +
-        `<td><button class="secondary" data-action="edit-dialog" data-id="${esc(m.id)}">Изменить</button></td></tr>`;
-    }
-    el.innerHTML = html + '</table>';
-  }
-  function fillDialogForm(m) {
-    $('dialog-id').value = m.id;
-    $('dialog-name').value = m.name || '';
-    $('dialog-provider').value = m.provider || 'yandex_realtime';
-    $('dialog-model-id').value = m.model_id || '';
-    $('dialog-voice').value = m.voice || '';
-    $('dialog-language').value = m.language || 'ru-RU';
-    $('dialog-max-turns').value = m.max_turns || 20;
-    $('dialog-max-duration').value = m.max_duration_s || 900;
-    $('dialog-role-prompt').value = m.role_prompt || '';
-    $('dialog-question-bank').value = JSON.stringify(m.question_bank || [], null, 2);
-    $('dialog-probing').value = m.probing_instructions || '';
-    $('dialog-turn-detection').value = JSON.stringify(m.turn_detection || {}, null, 2);
-    $('dialog-file-access').checked = !!m.file_access;
-  }
-  function resetDialogForm() {
-    $('dialog-id').value = '';
-    $('dialog-name').value = '';
-    $('dialog-provider').value = 'yandex_realtime';
-    $('dialog-model-id').value = '';
-    $('dialog-voice').value = '';
-    $('dialog-language').value = 'ru-RU';
-    $('dialog-max-turns').value = 20;
-    $('dialog-max-duration').value = 900;
-    $('dialog-role-prompt').value = '';
-    $('dialog-question-bank').value = '[]';
-    $('dialog-probing').value = '';
-    $('dialog-turn-detection').value = '{}';
-    $('dialog-file-access').checked = true;
-  }
-  async function saveDialog() {
-    clearError();
-    let questionBank, turnDetection;
-    try { questionBank = JSON.parse($('dialog-question-bank').value || '[]'); }
-    catch (e) { return showError('Банк вопросов: невалидный JSON'); }
-    try { turnDetection = JSON.parse($('dialog-turn-detection').value || '{}'); }
-    catch (e) { return showError('Turn detection: невалидный JSON'); }
-    const payload = {
-      name: $('dialog-name').value.trim(),
-      provider: $('dialog-provider').value,
-      model_id: $('dialog-model-id').value.trim() || null,
-      voice: $('dialog-voice').value.trim(),
-      language: $('dialog-language').value.trim() || 'ru-RU',
-      role_prompt: $('dialog-role-prompt').value,
-      question_bank: questionBank,
-      probing_instructions: $('dialog-probing').value,
-      turn_detection: turnDetection,
-      file_access: $('dialog-file-access').checked,
-      max_turns: Number($('dialog-max-turns').value),
-      max_duration_s: Number($('dialog-max-duration').value)
-    };
-    const id = $('dialog-id').value;
-    try {
-      if (id) await api(`/api/v1/admin/dialog-models/${id}`, 'PUT', payload);
-      else await api('/api/v1/admin/dialog-models', 'POST', payload);
-      resetDialogForm();
-      await loadDialogModels();
-      await loadPipelines();
-    } catch (err) { showError(err.message); }
+  function renderCurrentView() {
+    if (currentView === 'overview') renderOverview();
+    else if (currentView === 'pipelines') renderPipelines();
+    else if (currentView === 'models') renderModels();
+    else if (currentView === 'links') renderLinksView();
+    else if (currentView === 'sessions') renderSessionList();
   }
 
-  // ---------- verifier models ----------
-  async function loadVerifierModels() {
-    const data = await api('/api/v1/admin/verifier-models?limit=100');
-    verifierModels = data.items || [];
-    renderVerifierList();
+  // ---------- overview ----------
+  function openAuditModal() {
+    const rows = auditItems.length
+      ? auditItems.map((item) => `<tr>
+          <td class="small">${esc(formatDateTime(item.created_at))}</td>
+          <td class="small">${esc(item.actor || '—')}</td>
+          <td class="small"><span class="audit-action">${esc(item.action)}</span></td>
+          <td class="small">${esc(item.entity)}</td>
+          <td class="small">${esc(item.entity_id || '')}</td>
+        </tr>`).join('')
+      : '<tr><td colspan="5" class="empty-state">Журнал действий пуст.</td></tr>';
+    openModalHtml(`${modalHeader('Журнал действий', 'Последние 50 записей аудита')}
+      <div class="modal-body">
+        <div class="table-wrap"><table><thead><tr><th>Время</th><th>Кто</th><th>Действие</th><th>Объект</th><th>ID</th></tr></thead><tbody>${rows}</tbody></table></div>
+      </div>`);
   }
-  function renderVerifierList() {
-    const el = $('verifier-list');
-    if (!verifierModels.length) { el.textContent = 'Нет проверяющих моделей'; return; }
-    let html = '<table><tr><th>Название</th><th>Провайдер</th><th>Model</th><th>Версия</th><th></th></tr>';
-    for (const m of verifierModels) {
-      html += `<tr><td>${esc(m.name)}</td><td>${esc(m.provider)}</td><td>${esc(m.model_id || '')}</td><td>${m.version}</td>` +
-        `<td><button class="secondary" data-action="edit-verifier" data-id="${esc(m.id)}">Изменить</button></td></tr>`;
+
+  function renderOverview() {
+    const m = metrics || {};
+    const draftSessions = sessions.filter((s) => s.assessment && s.assessment.status === 'draft');
+    const stats = [
+      { label: 'Всего сессий', value: m.sessions_total || 0, note: 'за всё время', cls: '' },
+      { label: 'Завершено', value: m.sessions_completed || 0, note: 'успешные защиты', cls: 'good' },
+      { label: 'Ошибки', value: m.sessions_failed || 0, note: 'провайдер или клиент', cls: (m.sessions_failed || 0) > 0 ? 'bad' : '' },
+      { label: 'Суммарная длительность', value: formatDuration(m.duration_total_s || 0), note: 'по завершённым и текущим', cls: '' },
+      { label: 'Стоимость', value: formatMoney(m.cost_total || 0), note: 'по тарифам COST_RATES', cls: '' },
+    ];
+    $('overview-stats').innerHTML = stats.map((item) => `
+      <div class="stat-card ${item.cls}">
+        <div class="stat-label">${esc(item.label)}</div>
+        <div class="stat-value">${esc(item.value)}</div>
+        <div class="stat-note">${esc(item.note)}</div>
+      </div>`).join('');
+
+    const costEntries = Object.entries(m.cost_by_pipeline || {}).map(([id, value]) => ({
+      name: pipelineName(id),
+      sessions: Number(value.sessions || 0),
+      cost: Number(value.cost || 0),
+    })).sort((a, b) => b.cost - a.cost);
+    if (!costEntries.length) {
+      $('overview-costs').innerHTML = '<div class="empty-state">Пока нет данных о стоимости.</div>';
+    } else {
+      const max = Math.max(...costEntries.map((e) => e.cost), 0.0001);
+      $('overview-costs').innerHTML = `<div class="bar-list">${costEntries.map((e) => `
+        <div class="bar-row">
+          <div class="bar-label"><strong>${esc(e.name)}</strong><span>${e.sessions} сесс. · ${formatMoney(e.cost)}</span></div>
+          <div class="bar-track"><div class="bar-fill" style="width:${Math.max(4, Math.round(e.cost / max * 100))}%"></div></div>
+        </div>`).join('')}</div>`;
     }
-    el.innerHTML = html + '</table>';
-  }
-  function fillVerifierForm(m) {
-    $('verifier-id').value = m.id;
-    $('verifier-name').value = m.name || '';
-    $('verifier-provider').value = m.provider || '';
-    $('verifier-model-id').value = m.model_id || '';
-    $('verifier-role-prompt').value = m.role_prompt || '';
-    $('verifier-criteria').value = JSON.stringify(m.criteria || [], null, 2);
-    $('verifier-reference-materials').value = m.reference_materials || '';
-    $('verifier-output-schema').value = m.output_schema ? JSON.stringify(m.output_schema, null, 2) : '';
-  }
-  function resetVerifierForm() {
-    $('verifier-id').value = '';
-    $('verifier-name').value = '';
-    $('verifier-provider').value = '';
-    $('verifier-model-id').value = '';
-    $('verifier-role-prompt').value = '';
-    $('verifier-criteria').value = '[]';
-    $('verifier-reference-materials').value = '';
-    $('verifier-output-schema').value = '';
-  }
-  async function saveVerifier() {
-    clearError();
-    let criteria, outputSchema = null;
-    try { criteria = JSON.parse($('verifier-criteria').value || '[]'); }
-    catch (e) { return showError('Критерии: невалидный JSON'); }
-    const schemaText = $('verifier-output-schema').value.trim();
-    if (schemaText) {
-      try { outputSchema = JSON.parse(schemaText); }
-      catch (e) { return showError('Output schema: невалидный JSON'); }
+
+    if (!draftSessions.length) {
+      $('overview-drafts').innerHTML = '<div class="empty-state">Черновиков, ожидающих финализации, нет.</div>';
+    } else {
+      $('overview-drafts').innerHTML = `<div class="table-wrap"><table><thead><tr><th>Студент</th><th>Пайплайн</th><th></th></tr></thead><tbody>${draftSessions.slice(0, 6).map((s) => `
+        <tr class="clickable" data-open-session="${esc(s.id)}">
+          <td><div class="cell-main">${esc(s.student_label || 'Без метки')}</div><div class="cell-sub">${esc(formatDateTime(s.created_at))}</div></td>
+          <td>${esc(pipelineName(s.pipeline_id))}</td>
+          <td style="text-align:right"><button class="secondary small-btn">Открыть</button></td>
+        </tr>`).join('')}</tbody></table></div>`;
     }
-    const payload = {
-      name: $('verifier-name').value.trim(),
-      provider: $('verifier-provider').value.trim(),
-      model_id: $('verifier-model-id').value.trim() || null,
-      role_prompt: $('verifier-role-prompt').value,
-      criteria,
-      reference_materials: $('verifier-reference-materials').value,
-      output_schema: outputSchema
-    };
-    const id = $('verifier-id').value;
-    try {
-      if (id) await api(`/api/v1/admin/verifier-models/${id}`, 'PUT', payload);
-      else await api('/api/v1/admin/verifier-models', 'POST', payload);
-      resetVerifierForm();
-      await loadVerifierModels();
-      await loadPipelines();
-    } catch (err) { showError(err.message); }
+
+    const recent = sessions.slice(0, 5);
+    if (!recent.length) {
+      $('overview-sessions').innerHTML = '<div class="empty-state">Сессий пока нет.</div>';
+    } else {
+      $('overview-sessions').innerHTML = `<div class="table-wrap"><table><thead><tr><th>Студент</th><th>Пайплайн</th><th>Статус</th></tr></thead><tbody>${recent.map((s) => `
+        <tr class="clickable" data-open-session="${esc(s.id)}">
+          <td><div class="cell-main">${esc(s.student_label || 'Без метки')}</div><div class="cell-sub">${esc(formatDateTime(s.created_at))}</div></td>
+          <td>${esc(pipelineName(s.pipeline_id))}</td>
+          <td><div class="row-wrap">${statusBadge(s.status)} ${s.assessment ? statusBadge(s.assessment.status) : ''}</div></td>
+        </tr>`).join('')}</tbody></table></div>`;
+    }
+
+    const audit = auditItems.slice(0, 6);
+    if (!audit.length) {
+      $('overview-audit').innerHTML = '<div class="empty-state">Журнал действий пуст.</div>';
+    } else {
+      $('overview-audit').innerHTML = `<div class="table-wrap"><table><thead><tr><th>Время</th><th>Кто</th><th>Действие</th></tr></thead><tbody>${audit.map((item) => `
+        <tr>
+          <td class="small">${esc(formatDateTime(item.created_at))}</td>
+          <td class="small">${esc(item.actor || '—')}</td>
+          <td class="small"><span class="audit-action">${esc(item.action)}</span> · ${esc(item.entity)}</td>
+        </tr>`).join('')}</tbody></table></div>`;
+    }
   }
 
   // ---------- pipelines ----------
-  async function loadPipelines() {
-    const data = await api('/api/v1/admin/pipelines?limit=100');
-    pipelines = data.items || [];
-    fillSelect($('pipeline-dialog'), dialogModels, (m) => `${m.name} (${m.provider})`);
-    fillSelect($('pipeline-verifier'), verifierModels, (m) => `${m.name} (${m.provider})`);
-    renderPipelineList();
-  }
-  function fillSelect(select, items, labelFn) {
-    select.innerHTML = '';
-    for (const item of items) {
-      const opt = document.createElement('option');
-      opt.value = item.id;
-      opt.textContent = labelFn(item);
-      select.appendChild(opt);
+  function pipelineCard(p) {
+    const types = (p.allowed_file_types || []).join(', ');
+    const actions = [];
+    actions.push(`<button type="button" class="secondary small-btn" data-edit-pipeline="${esc(p.id)}">Редактировать</button>`);
+    if (p.status === 'active') {
+      actions.push(`<button type="button" class="secondary small-btn" data-generate-links="${esc(p.id)}">Создать ссылки</button>`);
+      actions.push(`<button type="button" class="secondary small-btn" data-archive-pipeline="${esc(p.id)}">В архив</button>`);
+    } else if (p.status === 'draft') {
+      actions.push(`<button type="button" class="primary small-btn" data-activate-pipeline="${esc(p.id)}">Активировать</button>`);
     }
+    return `<article class="entity-card">
+      <div class="entity-head">
+        <div>
+          <div class="entity-title">${esc(p.name)}</div>
+          <div class="entity-meta">${statusBadge(p.status)} &nbsp; Диалог: <strong>${esc(dialogName(p.dialog_model_id))}</strong> · Проверка: <strong>${esc(verifierName(p.verifier_model_id))}</strong></div>
+        </div>
+        <div class="entity-actions">${actions.join('')}</div>
+      </div>
+      <p class="entity-desc">${esc(p.consent_text || 'Текст согласия не задан.')}</p>
+      <div class="entity-footer">
+        <span class="badge">файлы: ${esc(types || '—')}</span>
+        <span class="badge">до ${esc(p.max_files)} файлов</span>
+        <span class="badge">${esc(mbFromBytes(p.max_file_size_bytes))} на файл</span>
+        <span class="badge">${esc(formatDuration(p.default_duration_s))} по умолчанию</span>
+      </div>
+    </article>`;
   }
-  function renderPipelineList() {
-    const el = $('pipeline-list');
-    if (!pipelines.length) { el.textContent = 'Нет пайплайнов'; return; }
-    let html = '<table><tr><th>Название</th><th>Статус</th><th>Dialog</th><th>Verifier</th><th></th></tr>';
-    for (const p of pipelines) {
-      html += `<tr><td>${esc(p.name)}</td><td>${esc(p.status)}</td><td>${esc(p.dialog_model_id)}</td><td>${esc(p.verifier_model_id)}</td>` +
-        `<td class="row">` +
-        `<button class="secondary" data-action="edit-pipeline" data-id="${esc(p.id)}">Изменить</button>` +
-        `<button class="secondary" data-action="activate-pipeline" data-id="${esc(p.id)}">Активен</button>` +
-        `<button class="secondary" data-action="archive-pipeline" data-id="${esc(p.id)}">В архив</button>` +
-        `</td></tr>`;
+  function renderPipelines() {
+    if (!pipelines.length) {
+      $('pipeline-list').innerHTML = '<div class="card empty-state">Пока нет пайплайнов. Создайте первый — он свяжет модели и позволит выдавать ссылки.</div>';
+      return;
     }
-    el.innerHTML = html + '</table>';
+    $('pipeline-list').innerHTML = pipelines.map(pipelineCard).join('');
   }
-  function pipelinePayloadFromForm() {
+
+  function pipelinePayloadFromForm(status) {
     return {
       name: $('pipeline-name').value.trim(),
       dialog_model_id: $('pipeline-dialog').value,
       verifier_model_id: $('pipeline-verifier').value,
-      allowed_file_types: $('pipeline-file-types').value.split(',').map((s) => s.trim()).filter(Boolean),
-      max_file_size_bytes: Number($('pipeline-max-file').value),
-      max_total_bytes: Number($('pipeline-max-total').value),
+      allowed_file_types: Array.from(document.querySelectorAll('.pipeline-type:checked')).map((el) => el.value),
+      max_file_size_bytes: bytesFromMb($('pipeline-max-file').value),
+      max_total_bytes: bytesFromMb($('pipeline-max-total').value),
       max_files: Number($('pipeline-max-files').value),
       default_duration_s: Number($('pipeline-duration').value),
       consent_text: $('pipeline-consent').value,
-      status: $('pipeline-status').value
+      status,
     };
   }
-  function fillPipelineForm(p) {
-    $('pipeline-id').value = p.id;
-    $('pipeline-name').value = p.name || '';
-    $('pipeline-dialog').value = p.dialog_model_id || '';
-    $('pipeline-verifier').value = p.verifier_model_id || '';
-    $('pipeline-status').value = p.status || 'draft';
-    $('pipeline-file-types').value = (p.allowed_file_types || []).join(',');
-    $('pipeline-max-file').value = p.max_file_size_bytes || 0;
-    $('pipeline-max-total').value = p.max_total_bytes || 0;
-    $('pipeline-max-files').value = p.max_files || 0;
-    $('pipeline-duration').value = p.default_duration_s || 0;
-    $('pipeline-consent').value = p.consent_text || '';
+
+  function openPipelineModal(pipeline = null) {
+    const isNew = !pipeline;
+    const dialogOptions = dialogModels.map((m) => `<option value="${esc(m.id)}" ${pipeline && pipeline.dialog_model_id === m.id ? 'selected' : ''}>${esc(m.name)} (${esc(m.provider)})</option>`).join('');
+    const verifierOptions = verifierModels.map((m) => `<option value="${esc(m.id)}" ${pipeline && pipeline.verifier_model_id === m.id ? 'selected' : ''}>${esc(m.name)} (${esc(m.provider)})</option>`).join('');
+    const selectedTypes = new Set((pipeline && pipeline.allowed_file_types) || ALL_TYPES);
+    const types = Array.from(new Set([...ALL_TYPES, ...(pipeline ? pipeline.allowed_file_types || [] : [])]));
+    const typeChecks = types.map((t) => `<label class="type-check"><input type="checkbox" class="pipeline-type" value="${esc(t)}" ${selectedTypes.has(t) ? 'checked' : ''}>${esc(t)}</label>`).join('');
+    const title = isNew ? 'Новый пайплайн' : 'Редактировать пайплайн';
+    openModalHtml(`
+      ${modalHeader(title, isNew ? 'Свяжите модели и задайте условия защиты' : pipeline.name)}
+      <div class="modal-body">
+        <form id="pipeline-form">
+          <div id="modal-error" class="form-error hidden"></div>
+          <label>Название<input type="text" id="pipeline-name" value="${esc(pipeline ? pipeline.name : '')}" placeholder="Например, «Защита курсовых — весна»" required></label>
+          <div class="form-grid">
+            <label>Диалоговая модель<select id="pipeline-dialog" required>${dialogOptions}</select><span class="hint">Кто будет задавать вопросы студенту.</span></label>
+            <label>Проверяющая модель<select id="pipeline-verifier" required>${verifierOptions}</select><span class="hint">Кто подготовит черновик оценки.</span></label>
+          </div>
+          <label>Допустимые типы файлов<div class="types-grid">${typeChecks}</div></label>
+          <div class="form-grid">
+            <label>Максимальный размер файла, МБ<input type="number" id="pipeline-max-file" min="0.1" step="0.1" value="${pipeline ? mbFromBytes(pipeline.max_file_size_bytes) : 10}"><span class="hint">Файл больше этого размера не загрузится.</span></label>
+            <label>Общий лимит на студента, МБ<input type="number" id="pipeline-max-total" min="0.1" step="0.1" value="${pipeline ? mbFromBytes(pipeline.max_total_bytes) : 50}"><span class="hint">Сумма по всем файлам.</span></label>
+            <label>Максимум файлов<input type="number" id="pipeline-max-files" min="1" value="${pipeline ? pipeline.max_files : 20}"></label>
+            <label>Длительность по умолчанию, сек<input type="number" id="pipeline-duration" min="1" value="${pipeline ? pipeline.default_duration_s : 900}"></label>
+          </div>
+          <label>Текст согласия<textarea id="pipeline-consent" rows="4">${esc(pipeline ? pipeline.consent_text : DEFAULT_CONSENT)}</textarea><span class="hint">Студент увидит этот текст на первом экране и должен будет принять его до загрузки файлов.</span></label>
+          ${isNew ? '<label class="checkbox-line"><input type="checkbox" id="pipeline-activate"> <span>Сделать пайплайн активным сразу</span></label>' : ''}
+          <div class="form-actions">
+            <button type="button" class="ghost" data-modal-close>Отмена</button>
+            <button type="submit" class="primary">${isNew ? 'Создать пайплайн' : 'Сохранить изменения'}</button>
+          </div>
+        </form>
+      </div>`);
+    $('pipeline-form').addEventListener('submit', async (event) => {
+      event.preventDefault();
+      setModalError('');
+      const status = pipeline ? pipeline.status : ($('pipeline-activate').checked ? 'active' : 'draft');
+      const payload = pipelinePayloadFromForm(status);
+      if (!payload.name) return setModalError('Укажите название пайплайна.');
+      if (!payload.dialog_model_id || !payload.verifier_model_id) return setModalError('Выберите диалоговую и проверяющую модели.');
+      if (!payload.allowed_file_types.length) return setModalError('Выберите хотя бы один тип файлов.');
+      if (!payload.max_files || payload.max_files < 1) return setModalError('Максимум файлов должен быть больше нуля.');
+      if (!payload.default_duration_s || payload.default_duration_s < 1) return setModalError('Длительность должна быть больше нуля.');
+      if (payload.max_total_bytes < payload.max_file_size_bytes) return setModalError('Общий лимит должен быть не меньше лимита на файл.');
+      try {
+        if (pipeline) await api(`/api/v1/admin/pipelines/${pipeline.id}`, 'PUT', payload);
+        else await api('/api/v1/admin/pipelines', 'POST', payload);
+        closeModal();
+        await loadAll();
+      } catch (err) { setModalError(err.message); }
+    });
   }
-  function resetPipelineForm() {
-    $('pipeline-id').value = '';
-    $('pipeline-name').value = '';
-    $('pipeline-file-types').value = 'txt,md,json,csv,py,ipynb,log,pdf,docx';
-    $('pipeline-max-file').value = 10000000;
-    $('pipeline-max-total').value = 50000000;
-    $('pipeline-max-files').value = 20;
-    $('pipeline-duration').value = 900;
-    $('pipeline-consent').value = '';
-    $('pipeline-status').value = 'draft';
-  }
-  async function savePipeline() {
-    clearError();
-    const payload = pipelinePayloadFromForm();
-    if (!payload.dialog_model_id || !payload.verifier_model_id) {
-      return showError('Выберите диалоговую и проверяющую модели');
-    }
-    const id = $('pipeline-id').value;
-    try {
-      if (id) await api(`/api/v1/admin/pipelines/${id}`, 'PUT', payload);
-      else await api('/api/v1/admin/pipelines', 'POST', payload);
-      resetPipelineForm();
-      await loadPipelines();
-      await loadLinks();
-    } catch (err) { showError(err.message); }
-  }
-  async function changePipelineStatus(id, status) {
-    const p = pipelines.find((x) => x.id === id);
-    if (!p) return;
-    const payload = {
-      name: p.name,
-      dialog_model_id: p.dialog_model_id,
-      verifier_model_id: p.verifier_model_id,
-      allowed_file_types: p.allowed_file_types,
-      max_file_size_bytes: p.max_file_size_bytes,
-      max_total_bytes: p.max_total_bytes,
-      max_files: p.max_files,
-      default_duration_s: p.default_duration_s,
-      consent_text: p.consent_text,
-      status
-    };
+
+  async function setPipelineStatus(id, status) {
+    const pipeline = pipelineById(id);
+    if (!pipeline) return;
+    const payload = pipelinePayloadFromFormForExisting(pipeline, status);
     try {
       await api(`/api/v1/admin/pipelines/${id}`, 'PUT', payload);
-      await loadPipelines();
-      await loadLinks();
+      await loadAll();
     } catch (err) { showError(err.message); }
+  }
+  function pipelinePayloadFromFormForExisting(pipeline, status) {
+    return {
+      name: pipeline.name,
+      dialog_model_id: pipeline.dialog_model_id,
+      verifier_model_id: pipeline.verifier_model_id,
+      allowed_file_types: pipeline.allowed_file_types,
+      max_file_size_bytes: pipeline.max_file_size_bytes,
+      max_total_bytes: pipeline.max_total_bytes,
+      max_files: pipeline.max_files,
+      default_duration_s: pipeline.default_duration_s,
+      consent_text: pipeline.consent_text,
+      status,
+    };
+  }
+
+  // ---------- models ----------
+  function renderModels() {
+    document.querySelectorAll('[data-model-tab]').forEach((btn) => {
+      btn.classList.toggle('active', btn.dataset.modelTab === modelTab);
+    });
+    $('new-model-btn').textContent = modelTab === 'dialog' ? 'Добавить диалоговую' : 'Добавить проверяющую';
+    $('models-hint').textContent = modelTab === 'dialog'
+      ? 'Диалоговая модель определяет роль, голос и манеру экзаменатора.'
+      : 'Проверяющая модель оценивает транскрипт и материалы по критериям.';
+    const list = modelTab === 'dialog' ? dialogModels : verifierModels;
+    if (!list.length) {
+      $('model-list').innerHTML = `<div class="card empty-state">${modelTab === 'dialog' ? 'Диалоговых моделей пока нет.' : 'Проверяющих моделей пока нет.'}</div>`;
+      return;
+    }
+    if (modelTab === 'dialog') {
+      $('model-list').innerHTML = dialogModels.map((m) => {
+        const td = m.turn_detection || {};
+        const vad = `${td.type || 'server_vad'} · пауза ${td.silence_duration_ms ?? '—'} мс · порог ${td.threshold ?? '—'}`;
+        return `<article class="entity-card">
+          <div class="entity-head">
+            <div>
+              <div class="entity-title">${esc(m.name)}</div>
+              <div class="entity-meta">${providerBadge(m.provider)} &nbsp; голос <strong>${esc(m.voice || '—')}</strong> · язык ${esc(m.language || '—')} · лимит ${esc(m.max_turns)} реплик / ${esc(formatDuration(m.max_duration_s))}</div>
+            </div>
+            <div class="entity-actions"><button type="button" class="secondary small-btn" data-edit-dialog="${esc(m.id)}">Редактировать</button></div>
+          </div>
+          <p class="entity-desc">${esc(m.role_prompt || 'Описание роли не задано.')}</p>
+          <div class="entity-footer"><span class="badge">${esc(vad)}</span><span class="badge">${(m.question_bank || []).length} вопр.</span></div>
+        </article>`;
+      }).join('');
+    } else {
+      $('model-list').innerHTML = verifierModels.map((m) => `<article class="entity-card">
+        <div class="entity-head">
+          <div>
+            <div class="entity-title">${esc(m.name)}</div>
+            <div class="entity-meta">${providerBadge(m.provider)} &nbsp; модель <strong>${esc(m.model_id || 'по умолчанию')}</strong> · критериев: ${(m.criteria || []).length}</div>
+          </div>
+          <div class="entity-actions"><button type="button" class="secondary small-btn" data-edit-verifier="${esc(m.id)}">Редактировать</button></div>
+        </div>
+        <p class="entity-desc">${esc(m.role_prompt || 'Роль проверяющего не задана.')}</p>
+        <div class="entity-footer"><span class="badge">${esc((m.criteria || []).map((c) => c.label || c.id).join(' · '))}</span></div>
+      </article>`).join('');
+    }
+  }
+
+  function questionRow(id, text) {
+    return `<div class="question-row" data-question-id="${esc(id)}">
+      <input type="text" class="question-text" value="${esc(text)}" placeholder="Текст вопроса">
+      <button type="button" class="icon-btn" data-remove-question aria-label="Удалить вопрос">×</button>
+    </div>`;
+  }
+
+  function openDialogModelModal(model = null) {
+    const isNew = !model;
+    const td = (model && model.turn_detection) || {};
+    const extra = { ...td };
+    delete extra.type;
+    delete extra.silence_duration_ms;
+    delete extra.threshold;
+    const questions = (model && model.question_bank && model.question_bank.length)
+      ? model.question_bank
+      : [{ id: `q_${Date.now()}`, text: '' }];
+    const providerOptions = [
+      ['yandex_realtime', 'Yandex Realtime'],
+      ['qwen_omni_realtime', 'Qwen Omni Realtime'],
+    ].map(([value, label]) => `<option value="${value}" ${(model && model.provider === value) ? 'selected' : ''}>${label}</option>`).join('');
+    openModalHtml(`
+      ${modalHeader(isNew ? 'Новая диалоговая модель' : 'Редактировать диалоговую модель', isNew ? 'Экзаменатор: роль, голос и правила диалога' : model.name)}
+      <div class="modal-body">
+        <form id="dialog-model-form">
+          <div id="modal-error" class="form-error hidden"></div>
+          <div class="form-grid">
+            <label>Название<input type="text" id="dialog-name" value="${esc(model ? model.name : '')}" placeholder="Например, «Экзаменатор курсовой»" required></label>
+            <label>Провайдер<select id="dialog-provider">${providerOptions}</select></label>
+          </div>
+          <div class="form-grid">
+            <label>Голос<input type="text" id="dialog-voice" list="dialog-voice-list" value="${esc(model ? model.voice : 'denis')}" required><datalist id="dialog-voice-list"><option value="denis"><option value="Tina"><option value="Alek"><option value="Katerina"><option value="sofia"><option value="vera"></datalist><span class="hint">Для Yandex-агента сейчас проверен голос <code>denis</code>. Для Qwen доступны Tina, Alek, Katerina и другие.</span></label>
+            <label>Язык<input type="text" id="dialog-language" value="${esc(model ? model.language : 'ru-RU')}"></label>
+          </div>
+          <label>Model ID (необязательно)<input type="text" id="dialog-model-id" value="${esc(model ? model.model_id || '' : '')}" placeholder="Оставьте пустым — провайдер выберет модель из URL/настроек"><span class="hint">Нужен, только если вы хотите явно указать модель провайдера.</span></label>
+
+          <label>Роль и правила общения<textarea id="dialog-role-prompt" rows="5" placeholder="Ты — экзаменатор на защите учебного проекта. Задавай уточняющие вопросы, проверяй понимание, будь вежлив, но требователен.">${esc(model ? model.role_prompt : '')}</textarea><span class="hint">Опишите, кто экзаменатор, как он задаёт вопросы и что считает хорошим ответом.</span></label>
+
+          <label>Банк вопросов<div id="question-rows">${questions.map((q) => questionRow(q.id, q.text)).join('')}</div><button type="button" id="add-question-btn" class="secondary small-btn">+ Добавить вопрос</button><span class="hint">Эти вопросы помогут экзаменатору вести защиту. Он не обязан задавать их дословно.</span></label>
+
+          <label>Наставления по проверке<textarea id="dialog-probing" rows="3" placeholder="Задавай один вопрос за раз. Если ответ неполный — уточняй. Не подсказывай.">${esc(model ? model.probing_instructions : '')}</textarea><span class="hint">Как вести себя, если студент отвечает неполно или уходит в сторону.</span></label>
+
+          <div class="form-grid">
+            <label>Ожидание конца речи, мс<input type="number" id="dialog-silence" min="200" step="100" value="${esc(td.silence_duration_ms ?? 1800)}"><span class="hint">Сколько тишины ждать после речи. Если агент перебивает — увеличьте до 1800–2500 мс.</span></label>
+            <label>Чувствительность VAD<input type="number" id="dialog-threshold" min="0" max="1" step="0.05" value="${esc(td.threshold ?? 0.5)}"><span class="hint">Порог срабатывания речи. Выше — меньше ложных срабатываний.</span></label>
+          </div>
+          <label>Режим определения конца реплики<select id="dialog-vad-type"><option value="server_vad" ${td.type === 'server_vad' ? 'selected' : ''}>server_vad — по тишине</option><option value="semantic_vad" ${td.type === 'semantic_vad' ? 'selected' : ''}>semantic_vad — по смыслу (Qwen)</option></select><span class="hint">Для Yandex используйте server_vad. Для Qwen можно выбрать semantic_vad.</span></label>
+          <input type="hidden" id="dialog-vad-extra" value="${esc(JSON.stringify(extra))}">
+
+          <div class="form-grid">
+            <label>Максимум реплик студента<input type="number" id="dialog-max-turns" min="1" value="${esc(model ? model.max_turns : 20)}"></label>
+            <label>Максимальная длительность, сек<input type="number" id="dialog-max-duration" min="1" value="${esc(model ? model.max_duration_s : 900)}"></label>
+          </div>
+          <label class="checkbox-line"><input type="checkbox" id="dialog-file-access" ${(!model || model.file_access) ? 'checked' : ''}> <span>Передавать экзаменатору текст загруженных файлов</span></label>
+          <div class="form-actions">
+            <button type="button" class="ghost" data-modal-close>Отмена</button>
+            <button type="submit" class="primary">${isNew ? 'Создать модель' : 'Сохранить изменения'}</button>
+          </div>
+        </form>
+      </div>`);
+
+    const providerSelect = $('dialog-provider');
+    const vadSelect = $('dialog-vad-type');
+    const semanticOption = vadSelect.querySelector('option[value="semantic_vad"]');
+    function syncVad() {
+      const qwen = providerSelect.value === 'qwen_omni_realtime';
+      semanticOption.disabled = !qwen;
+      if (!qwen && vadSelect.value === 'semantic_vad') vadSelect.value = 'server_vad';
+    }
+    providerSelect.addEventListener('change', syncVad);
+    syncVad();
+
+    $('question-rows').addEventListener('click', (event) => {
+      const btn = event.target.closest('[data-remove-question]');
+      if (btn) btn.closest('.question-row').remove();
+    });
+    $('add-question-btn').addEventListener('click', () => {
+      const id = `q_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`;
+      $('question-rows').insertAdjacentHTML('beforeend', questionRow(id, ''));
+      const inputs = $('question-rows').querySelectorAll('.question-text');
+      inputs[inputs.length - 1].focus();
+    });
+
+    $('dialog-model-form').addEventListener('submit', async (event) => {
+      event.preventDefault();
+      setModalError('');
+      const name = $('dialog-name').value.trim();
+      const voice = $('dialog-voice').value.trim();
+      const role = $('dialog-role-prompt').value;
+      if (!name) return setModalError('Укажите название модели.');
+      if (!voice) return setModalError('Укажите голос.');
+      const questionBank = Array.from(document.querySelectorAll('#question-rows .question-row')).map((row) => ({
+        id: row.dataset.questionId || `q_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`,
+        text: (row.querySelector('.question-text').value || '').trim(),
+      })).filter((q) => q.text);
+      let extraVad = {};
+      try { extraVad = JSON.parse($('dialog-vad-extra').value || '{}'); }
+      catch (_) { return setModalError('Не удалось прочитать дополнительные настройки VAD.'); }
+      const vad = {
+        ...extraVad,
+        type: $('dialog-vad-type').value,
+        silence_duration_ms: Number($('dialog-silence').value),
+        threshold: Number($('dialog-threshold').value),
+      };
+      const payload = {
+        name,
+        provider: providerSelect.value,
+        model_id: $('dialog-model-id').value.trim() || null,
+        voice,
+        language: $('dialog-language').value.trim() || 'ru-RU',
+        role_prompt: role,
+        question_bank: questionBank,
+        probing_instructions: $('dialog-probing').value,
+        turn_detection: vad,
+        file_access: $('dialog-file-access').checked,
+        max_turns: Number($('dialog-max-turns').value),
+        max_duration_s: Number($('dialog-max-duration').value),
+      };
+      try {
+        if (model) await api(`/api/v1/admin/dialog-models/${model.id}`, 'PUT', payload);
+        else await api('/api/v1/admin/dialog-models', 'POST', payload);
+        closeModal();
+        await loadAll();
+      } catch (err) { setModalError(err.message); }
+    });
+  }
+
+  function criterionCard(criterion) {
+    const levels = (criterion.levels || []).map((l) => `${l.level} — ${l.description || ''}`).join('\n');
+    return `<div class="criterion-card" data-criterion-id="${esc(criterion.id)}">
+      <div class="row-between">
+        <strong>Критерий</strong>
+        <button type="button" class="icon-btn" data-remove-criterion aria-label="Удалить критерий">×</button>
+      </div>
+      <label>Название<input type="text" class="criterion-label" value="${esc(criterion.label || '')}" placeholder="Например, «Понимание задачи»"></label>
+      <label>Уровни<textarea class="criterion-levels" rows="3" placeholder="0 — не раскрыто&#10;1 — частично&#10;2 — полностью">${esc(levels)}</textarea><span class="level-hint">Каждый уровень с новой строки: «0 — описание», «1 — описание».</span></label>
+    </div>`;
+  }
+
+  function openVerifierModelModal(model = null) {
+    const isNew = !model;
+    const criteria = (model && model.criteria) || [{ id: `c_${Date.now()}`, label: '', levels: [{ level: 0, description: '' }, { level: 1, description: '' }] }];
+    const providerList = llmProviders.map((p) => `<option value="${esc(p)}"></option>`).join('');
+    const schema = model && model.output_schema ? JSON.stringify(model.output_schema, null, 2) : '';
+    openModalHtml(`
+      ${modalHeader(isNew ? 'Новая проверяющая модель' : 'Редактировать проверяющую модель', isNew ? 'Проверяющий: роль и критерии оценки' : model.name)}
+      <div class="modal-body">
+        <form id="verifier-model-form">
+          <div id="modal-error" class="form-error hidden"></div>
+          <div class="form-grid">
+            <label>Название<input type="text" id="verifier-name" value="${esc(model ? model.name : '')}" placeholder="Например, «Проверяющий DeepSeek»" required></label>
+            <label>Провайдер LLM<input type="text" id="verifier-provider" list="llm-provider-list" value="${esc(model ? model.provider : 'deepseek')}" placeholder="deepseek" required><datalist id="llm-provider-list">${providerList}</datalist><span class="hint">Имя провайдера из переменной <code>LLM_PROVIDERS</code> в <code>.env</code>.</span></label>
+          </div>
+          <label>Model ID (необязательно)<input type="text" id="verifier-model-id" value="${esc(model ? model.model_id || '' : '')}" placeholder="Например, deepseek-chat"><span class="hint">Оставьте пустым — возьмётся модель по умолчанию из настроек провайдера.</span></label>
+          <label>Роль и инструкции<textarea id="verifier-role-prompt" rows="4" placeholder="Ты — проверяющий учебной защиты. Оцени ответы студента строго по критериям и верни JSON.">${esc(model ? model.role_prompt : '')}</textarea></label>
+
+          <label>Критерии оценки<div id="criterion-list">${criteria.map(criterionCard).join('')}</div><button type="button" id="add-criterion-btn" class="secondary small-btn">+ Добавить критерий</button><span class="hint">Итоговую оценку всё равно принимает человек; модель готовит только черновик.</span></label>
+
+          <label>Опорные материалы<textarea id="verifier-reference-materials" rows="4" placeholder="Методичка, требования к работе, примеры хороших ответов...">${esc(model ? model.reference_materials : '')}</textarea><span class="hint">Текст, на который проверяющий должен опираться при оценке.</span></label>
+          <details>
+            <summary class="muted small" style="cursor:pointer;margin-bottom:10px">Дополнительно: output_schema (JSON)</summary>
+            <label>output_schema<textarea id="verifier-output-schema" rows="4" placeholder="Необязательно">${esc(schema)}</textarea><span class="hint">Нужно только для продвинутой настройки. Обычно можно оставить пустым.</span></label>
+          </details>
+          <div class="form-actions">
+            <button type="button" class="ghost" data-modal-close>Отмена</button>
+            <button type="submit" class="primary">${isNew ? 'Создать модель' : 'Сохранить изменения'}</button>
+          </div>
+        </form>
+      </div>`);
+
+    $('criterion-list').addEventListener('click', (event) => {
+      const btn = event.target.closest('[data-remove-criterion]');
+      if (btn) btn.closest('.criterion-card').remove();
+    });
+    $('add-criterion-btn').addEventListener('click', () => {
+      const id = `c_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`;
+      $('criterion-list').insertAdjacentHTML('beforeend', criterionCard({ id, label: '', levels: [{ level: 0, description: '' }, { level: 1, description: '' }] }));
+      const inputs = $('criterion-list').querySelectorAll('.criterion-label');
+      inputs[inputs.length - 1].focus();
+    });
+
+    $('verifier-model-form').addEventListener('submit', async (event) => {
+      event.preventDefault();
+      setModalError('');
+      const name = $('verifier-name').value.trim();
+      const provider = $('verifier-provider').value.trim();
+      if (!name) return setModalError('Укажите название модели.');
+      if (!provider) return setModalError('Укажите провайдера LLM.');
+      const cards = Array.from(document.querySelectorAll('#criterion-list .criterion-card'));
+      if (!cards.length) return setModalError('Добавьте хотя бы один критерий.');
+      const criteria = [];
+      for (const card of cards) {
+        const label = (card.querySelector('.criterion-label').value || '').trim();
+        if (!label) return setModalError('У каждого критерия должно быть название.');
+        const lines = (card.querySelector('.criterion-levels').value || '').split('\n').map((s) => s.trim()).filter(Boolean);
+        const levels = [];
+        for (const line of lines) {
+          const match = line.match(/^(\d+)\s*[—–\-:]\s*(.*)$/);
+          if (!match) return setModalError(`Не удалось разобрать уровень «${line}». Формат: «0 — описание».`);
+          levels.push({ level: Number(match[1]), description: match[2].trim() });
+        }
+        if (!levels.length) return setModalError(`У критерия «${label}» добавьте хотя бы один уровень.`);
+        criteria.push({
+          id: card.dataset.criterionId || `c_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`,
+          label,
+          levels,
+        });
+      }
+      let outputSchema = null;
+      const schemaText = $('verifier-output-schema').value.trim();
+      if (schemaText) {
+        try { outputSchema = JSON.parse(schemaText); }
+        catch (_) { return setModalError('output_schema: некорректный JSON.'); }
+      }
+      const payload = {
+        name,
+        provider,
+        model_id: $('verifier-model-id').value.trim() || null,
+        role_prompt: $('verifier-role-prompt').value,
+        criteria,
+        reference_materials: $('verifier-reference-materials').value,
+        output_schema: outputSchema,
+      };
+      try {
+        if (model) await api(`/api/v1/admin/verifier-models/${model.id}`, 'PUT', payload);
+        else await api('/api/v1/admin/verifier-models', 'POST', payload);
+        closeModal();
+        await loadAll();
+      } catch (err) { setModalError(err.message); }
+    });
   }
 
   // ---------- links ----------
-  async function loadLinks() {
+  function renderLinksView() {
     const select = $('link-pipeline');
     const active = pipelines.filter((p) => p.status === 'active');
-    fillSelect(select, active, (p) => p.name);
+    const previous = preferredLinkPipeline || select.value;
+    select.innerHTML = active.map((p) => `<option value="${esc(p.id)}">${esc(p.name)}</option>`).join('');
+    if (active.some((p) => p.id === previous)) select.value = previous;
+    preferredLinkPipeline = null;
+    $('link-generate-btn').disabled = !active.length;
     if (!active.length) {
-      $('link-list').textContent = 'Нет активных пайплайнов';
+      $('link-list-caption').textContent = '';
+      $('link-list').innerHTML = '<div class="empty-state">Нет активных пайплайнов. Активируйте пайплайн во вкладке «Пайплайны».</div>';
       return;
     }
-    await loadLinksForPipeline(select.value);
+    loadLinksForSelected();
   }
-  async function loadLinksForPipeline(pipelineId) {
+  async function loadLinksForSelected() {
+    const pipelineId = $('link-pipeline').value;
     if (!pipelineId) return;
-    const data = await api(`/api/v1/admin/pipelines/${pipelineId}/links?limit=100`);
-    const el = $('link-list');
-    if (!data.items.length) { el.textContent = 'Ссылок пока нет'; return; }
-    let html = '<table><tr><th>Студент</th><th>Статус</th><th>Истекает</th><th></th></tr>';
-    for (const l of data.items) {
-      const canRevoke = l.status === 'created' || l.status === 'opened';
-      html += `<tr><td>${esc(l.student_label)}</td><td>${esc(l.status)}</td><td>${esc(l.expires_at || '')}</td>` +
-        `<td>${canRevoke ? `<button class="danger" data-action="revoke-link" data-id="${esc(l.id)}">Отозвать</button>` : ''}</td></tr>`;
-    }
-    el.innerHTML = html + '</table>';
+    const pipeline = pipelineById(pipelineId);
+    $('link-list-caption').textContent = pipeline ? pipeline.name : '';
+    try {
+      const data = await api(`/api/v1/admin/pipelines/${pipelineId}/links?limit=100`);
+      const items = data.items || [];
+      if (!items.length) {
+        $('link-list').innerHTML = '<div class="empty-state">Ссылок пока нет. Создайте первую слева.</div>';
+        return;
+      }
+      $('link-list').innerHTML = `<div class="table-wrap"><table><thead><tr><th>Студент</th><th>Статус</th><th>Создана</th><th>Истекает</th><th></th></tr></thead><tbody>${items.map((l) => `
+        <tr>
+          <td><div class="cell-main">${esc(l.student_label || 'Без метки')}</div></td>
+          <td>${statusBadge(l.status)}</td>
+          <td class="small">${esc(formatDateTime(l.created_at))}</td>
+          <td class="small">${esc(l.expires_at ? formatDateTime(l.expires_at) : '—')}</td>
+          <td style="text-align:right">${(l.status === 'created' || l.status === 'opened') ? `<button type="button" class="danger small-btn" data-revoke-link="${esc(l.id)}">Отозвать</button>` : ''}</td>
+        </tr>`).join('')}</tbody></table></div>`;
+    } catch (err) { showError(err.message); }
   }
   async function generateLinks() {
     clearError();
     const pipelineId = $('link-pipeline').value;
-    if (!pipelineId) return showError('Нет активного пайплайна');
-    const count = Number($('link-count').value);
-    const labelsRaw = $('link-labels').value.split(',').map((s) => s.trim()).filter(Boolean);
+    if (!pipelineId) return showError('Нет активного пайплайна.');
+    const labels = $('link-labels').value.split('\n').map((s) => s.trim()).filter(Boolean);
+    const count = labels.length ? labels.length : Number($('link-count').value);
+    if (!count || count < 1 || count > 100) return showError('Количество ссылок должно быть от 1 до 100.');
     const payload = { count };
-    if (labelsRaw.length) payload.student_labels = labelsRaw;
-    const expires = $('link-expires').value.trim();
-    if (expires) payload.expires_at = expires;
+    if (labels.length) payload.student_labels = labels;
+    const expiresValue = $('link-expires').value;
+    if (expiresValue) {
+      const expires = new Date(expiresValue);
+      if (Number.isNaN(expires.getTime())) return showError('Некорректная дата окончания.');
+      payload.expires_at = expires.toISOString();
+    }
     try {
       const data = await api(`/api/v1/admin/pipelines/${pipelineId}/links`, 'POST', payload);
-      const el = $('link-generated');
-      let html = '<p class="hint">Ссылки содержат токен доступа. Передайте их студентам.</p><ul>';
-      for (const l of data.links) {
+      const links = data.links || [];
+      $('link-generated').innerHTML = links.map((l) => {
         const url = location.origin + l.url;
-        html += `<li>${esc(l.student_label || '')}: <a href="${esc(url)}" target="_blank" rel="noopener">${esc(url)}</a></li>`;
-      }
-      el.innerHTML = html + '</ul>';
-      await loadLinksForPipeline(pipelineId);
+        return `<div class="link-item">
+          <div class="link-item-head"><strong>${esc(l.student_label || 'Без метки')}</strong><button type="button" class="copy-btn" data-copy-url="${esc(url)}">Скопировать</button></div>
+          <div class="link-url">${esc(url)}</div>
+        </div>`;
+      }).join('');
+      await loadLinksForSelected();
     } catch (err) { showError(err.message); }
   }
 
   // ---------- sessions ----------
-  async function loadSessions() {
-    const q = $('session-q').value.trim();
+  function renderSessionList() {
+    if (!sessionList.length) {
+      $('session-list').innerHTML = '<div class="card empty-state">Сессий по выбранным фильтрам нет.</div>';
+      return;
+    }
+    $('session-list').innerHTML = sessionList.map((s) => {
+      const assessment = s.assessment;
+      return `<article class="session-card">
+        <div class="session-main">
+          <div class="session-title">${esc(s.student_label || 'Без метки')}</div>
+          <div class="session-meta">
+            <span>${esc(pipelineName(s.pipeline_id))}</span>
+            <span>${esc(formatDuration(s.duration_s))}</span>
+            <span>${esc(formatDateTime(s.created_at))}</span>
+          </div>
+        </div>
+        <div class="session-side">
+          ${statusBadge(s.status)}
+          ${assessment ? statusBadge(assessment.status) : ''}
+          <button type="button" class="secondary small-btn" data-open-session="${esc(s.id)}">Открыть</button>
+        </div>
+      </article>`;
+    }).join('');
+  }
+  async function loadSessionsFiltered() {
     const params = new URLSearchParams({ limit: '100' });
+    const q = $('session-q').value.trim();
+    const status = $('session-status').value;
     if (q) params.set('q', q);
-    const data = await api(`/api/v1/admin/sessions?${params.toString()}`);
-    const el = $('session-list');
-    if (!data.items.length) { el.textContent = 'Нет сессий'; return; }
-    let html = '<table><tr><th>Студент</th><th>Статус</th><th>Длительность</th><th>Создана</th><th></th></tr>';
-    for (const s of data.items) {
-      html += `<tr><td>${esc(s.student_label)}</td><td>${esc(s.status)}</td><td>${Math.round(s.duration_s || 0)} с</td><td>${esc(s.created_at || '')}</td>` +
-        `<td><button class="secondary" data-action="open-session" data-id="${esc(s.id)}">Открыть</button></td></tr>`;
-    }
-    el.innerHTML = html + '</table>';
+    if (status) params.set('status', status);
+    try {
+      const data = await api(`/api/v1/admin/sessions?${params.toString()}`);
+      sessionList = data.items || [];
+      renderSessionList();
+    } catch (err) { showError(err.message); }
   }
-  async function loadSessionCard(id) {
-    currentSession = await api(`/api/v1/admin/sessions/${id}`);
-    const s = currentSession;
-    $('session-card').classList.remove('hidden');
-    $('session-meta').innerHTML =
-      `<p><b>Студент:</b> ${esc(s.student_label)} · <b>Статус:</b> ${esc(s.status)} · <b>Провайдер:</b> ${esc(s.provider)} · <b>Голос:</b> ${esc(s.voice)}</p>` +
-      `<p><b>Длительность:</b> ${Math.round(s.duration_s || 0)} с · <b>Стоимость:</b> ${esc((s.usage_cost || {}).cost || 0)} · <b>Ошибка:</b> ${esc(s.error || '')}</p>` +
-      `<button class="secondary" data-action="play-user-audio" data-id="${esc(s.id)}">Аудио студента</button>`;
-    let turnsHtml = '';
-    for (const t of s.turns || []) {
-      turnsHtml += `<div class="msg ${t.role === 'student' ? 'student' : 'agent'}">` +
-        `<b>${t.seq}. ${t.role === 'student' ? 'Студент' : 'Агент'}</b><br>${esc(t.text)}` +
-        (t.barge_in ? ' <i>(перебито)</i>' : '') +
-        (t.agent_audio_storage_key ? ` <button class="secondary" data-action="play-turn-audio" data-id="${esc(t.id)}">Аудио</button>` : '') +
-        `</div>`;
-    }
-    $('session-turns').innerHTML = turnsHtml || '<p class="hint">Нет реплик</p>';
-    let filesHtml = '<ul>';
-    for (const f of s.files || []) {
-      filesHtml += `<li>${esc(f.name)} — ${esc(f.kind)}, ${f.size_bytes} Б</li>`;
-    }
-    filesHtml += '</ul>';
-    $('session-files').innerHTML = filesHtml;
-    const a = s.assessment;
-    const assessEl = $('session-assessment');
-    if (!a) {
-      assessEl.innerHTML = '<p class="hint">Черновика проверки нет.</p>';
+
+  function sessionModalHtml(card) {
+    const assessment = card.assessment;
+    const turns = card.turns || [];
+    const transcriptHtml = turns.length
+      ? turns.map((t) => `<div class="turn ${t.role} ${t.barge_in ? 'barge-in' : ''}">
+          <div class="turn-meta"><span>${esc(t.seq)}. ${t.role === 'student' ? 'Студент' : 'Экзаменатор'}</span>${t.barge_in ? '<span class="badge warn">перебито</span>' : ''}</div>
+          <div class="turn-text">${esc(t.text || '')}</div>
+          ${t.agent_audio_storage_key ? `<div class="turn-actions"><button type="button" class="secondary small-btn" data-audio-url="/api/v1/admin/turns/${esc(t.id)}/audio">▶ Аудио реплики</button></div>` : ''}
+        </div>`).join('')
+      : '<div class="empty-state">В сессии ещё нет реплик.</div>';
+    const filesHtml = (card.files || []).length
+      ? card.files.map((f) => `<div class="file-line"><span>${esc(f.name)}</span><span class="muted">${esc(f.kind)} · ${esc(formatBytes(f.size_bytes))}</span></div>`).join('')
+      : '<div class="empty-state">Файлы не загружались.</div>';
+
+    let assessmentHtml = '';
+    if (!assessment) {
+      assessmentHtml = `<div class="assessment-card">
+        <p class="empty-state">Черновик ещё не готов. Проверка выполняется в фоне.</p>
+        <div class="row-wrap">
+          <button type="button" id="session-assess-btn" class="secondary small-btn">Запустить проверку</button>
+          <button type="button" id="session-refresh-btn" class="ghost small-btn">Обновить</button>
+        </div>
+        <div id="assessment-note" class="muted small hidden" style="margin-top:8px"></div>
+      </div>`;
     } else {
-      const payload = {
-        criteria_results: a.criteria_results || [],
-        summary: a.summary || '',
-        gaps: a.gaps || [],
-        recommended_followup: a.recommended_followup || ''
-      };
-      let assessHtml = `<p><b>Статус:</b> ${esc(a.status)}` +
-        (a.finalized_by ? ` · <b>Финализировал:</b> ${esc(a.finalized_by)}` : '') + `</p>` +
-        `<pre>${esc(JSON.stringify(a.criteria_results, null, 2))}</pre>`;
-      if (a.status !== 'finalized') {
-        assessHtml += `<label>Результат (JSON)<textarea id="assessment-payload">${esc(JSON.stringify(payload, null, 2))}</textarea></label>` +
-          `<button data-action="finalize-assessment" data-id="${esc(a.id)}">Финализировать</button>`;
+      const configCriteria = {};
+      ((assessment.verifier_config || {}).criteria || []).forEach((c) => { configCriteria[c.id] = c; });
+      const results = assessment.criteria_results || [];
+      const resultHtml = results.map((r) => {
+        const cfg = configCriteria[r.id] || {};
+        const levelCfg = (cfg.levels || []).find((l) => Number(l.level) === Number(r.level));
+        const evidence = Array.isArray(r.evidence) ? r.evidence : [];
+        return `<div class="assessment-criterion">
+          <div class="row-between">
+            <strong>${esc(cfg.label || r.id)}</strong>
+            <span class="badge">уровень ${esc(r.level)}${levelCfg && levelCfg.description ? ` · ${esc(levelCfg.description)}` : ''}</span>
+          </div>
+          <div>${esc(r.justification || '')}</div>
+          ${evidence.length ? `<div class="evidence">${evidence.map((e) => `<blockquote>${esc(e.quote || e)}</blockquote>`).join('')}</div>` : ''}
+        </div>`;
+      }).join('');
+      let editorHtml = '';
+      if (assessment.status !== 'finalized') {
+        const rows = results.map((r) => {
+          const cfg = configCriteria[r.id] || {};
+          const levels = cfg.levels || [];
+          const options = levels.map((lv) => `<option value="${esc(lv.level)}" ${Number(lv.level) === Number(r.level) ? 'selected' : ''}>${esc(lv.level)} — ${esc(lv.description || '')}</option>`).join('');
+          return `<div class="editor-row" data-criterion-id="${esc(r.id)}">
+            <div class="criterion-name">${esc(cfg.label || r.id)}</div>
+            ${levels.length ? `<select class="editor-level">${options}</select>` : `<input class="editor-level" type="number" value="${esc(r.level)}">`}
+            <input class="editor-justification" type="text" value="${esc(r.justification || '')}" placeholder="Обоснование оценки">
+          </div>`;
+        }).join('');
+        editorHtml = `<div class="assessment-edit">
+          <h3>Редактировать черновик и финализировать</h3>
+          <div>&#8203;${rows || '<div class="empty-state">Нет критериев для оценки.</div>'}</div>
+          <label>Итог<textarea id="assessment-summary" rows="3">${esc(assessment.summary || '')}</textarea></label>
+          <label>Пробелы<textarea id="assessment-gaps" rows="2" placeholder="По одному на строку">${esc((assessment.gaps || []).join('\n'))}</textarea></label>
+          <label>Рекомендация<input type="text" id="assessment-followup" value="${esc(assessment.recommended_followup || '')}"></label>
+          <div class="row-wrap">
+            <button type="button" id="session-finalize-btn" class="primary small-btn">Финализировать</button>
+            <button type="button" id="session-assess-btn" class="secondary small-btn">Запустить проверку заново</button>
+            <button type="button" id="session-refresh-btn" class="ghost small-btn">Обновить</button>
+          </div>
+          <div id="assessment-note" class="muted small hidden" style="margin-top:8px"></div>
+        </div>`;
       }
-      assessEl.innerHTML = assessHtml;
+      assessmentHtml = `<div class="assessment-card">
+        <div class="row-between" style="margin-bottom:10px"><h3 style="margin:0">Оценка</h3>${statusBadge(assessment.status)}</div>
+        ${assessment.status === 'finalized' ? `<p class="muted small">Финализировал: ${esc(assessment.finalized_by || '—')} · ${esc(formatDateTime(assessment.finalized_at))}</p>` : ''}
+        ${resultHtml || '<div class="empty-state">Критерии не заполнены.</div>'}
+        ${assessment.summary ? `<h3>Итог</h3><p>${esc(assessment.summary)}</p>` : ''}
+        ${(assessment.gaps || []).length ? `<h3>Пробелы</h3><ul>${assessment.gaps.map((g) => `<li>${esc(g)}</li>`).join('')}</ul>` : ''}
+        ${assessment.recommended_followup ? `<h3>Рекомендация</h3><p>${esc(assessment.recommended_followup)}</p>` : ''}
+        ${editorHtml}
+      </div>`;
+    }
+
+    return `${modalHeader(`Сессия: ${card.student_label || 'Без метки'}`, card.id)}
+      <div class="modal-body">
+        <div id="modal-error" class="form-error hidden"></div>
+        <div class="session-overview">
+          ${statusBadge(card.status)}
+          <span>${esc(pipelineName(card.pipeline_id))}</span>
+          <span>${esc(card.provider || '—')}${card.voice ? ` · ${esc(card.voice)}` : ''}</span>
+          <span>Длительность: ${esc(formatDuration(card.duration_s))}</span>
+          <span>Стоимость: ${esc(formatMoney((card.usage_cost || {}).cost))}</span>
+          ${card.error ? `<span>Ошибка: ${esc(card.error)}</span>` : ''}
+        </div>
+        <div class="row-wrap" style="margin-bottom:10px">
+          ${card.has_user_audio ? `<button type="button" class="secondary small-btn" data-audio-url="/api/v1/admin/sessions/${esc(card.id)}/user-audio">▶ Аудио студента</button>` : ''}
+        </div>
+        <h3>Транскрипт</h3>
+        <div class="transcript">${transcriptHtml}</div>
+        <audio id="session-audio" controls class="audio-box hidden"></audio>
+        <h3>Файлы</h3>
+        ${filesHtml}
+        <h3>Проверка</h3>
+        <div id="assessment-section">${assessmentHtml}</div>
+        <div class="form-actions">
+          <button type="button" id="session-refresh-footer-btn" class="ghost">Обновить</button>
+          <button type="button" id="session-export-btn" class="secondary">Экспорт ZIP</button>
+        </div>
+      </div>`;
+  }
+
+  function attachSessionModalEvents(card) {
+    const refresh = () => openSession(card.id);
+    ['session-refresh-btn', 'session-refresh-footer-btn'].forEach((id) => {
+      const el = $(id);
+      if (el) el.addEventListener('click', refresh);
+    });
+    const exportBtn = $('session-export-btn');
+    if (exportBtn) exportBtn.addEventListener('click', () => exportSession(card.id));
+    const assessBtn = $('session-assess-btn');
+    if (assessBtn) assessBtn.addEventListener('click', () => assessSession(card.id));
+    const finalizeBtn = $('session-finalize-btn');
+    if (finalizeBtn) finalizeBtn.addEventListener('click', () => finalizeAssessment(card));
+    document.querySelectorAll('#modal [data-audio-url]').forEach((btn) => {
+      btn.addEventListener('click', () => playSessionAudio(btn.dataset.audioUrl));
+    });
+  }
+
+  async function openSession(id) {
+    try {
+      const card = await api(`/api/v1/admin/sessions/${id}`);
+      currentSession = card;
+      openModalHtml(sessionModalHtml(card), { wide: true });
+      attachSessionModalEvents(card);
+    } catch (err) {
+      showError(err.message);
     }
   }
-  async function playAudio(url) {
+
+  async function playSessionAudio(url) {
     try {
       const blob = await fetchBlob(url);
-      const audio = $('audio-player');
+      const audio = $('session-audio');
+      if (!audio) return;
       audio.src = URL.createObjectURL(blob);
+      audio.classList.remove('hidden');
       await audio.play();
-    } catch (err) { showError(err.message); }
+    } catch (err) { setModalError(err.message); }
   }
-  async function finalizeAssessment(id) {
-    const text = $('assessment-payload').value;
-    let payload;
-    try { payload = JSON.parse(text); }
-    catch (e) { return showError('Некорректный JSON проверки'); }
+
+  async function exportSession(id) {
     try {
-      await api(`/api/v1/admin/assessments/${id}/finalize`, 'POST', payload);
-      await loadSessionCard(currentSession.id);
-    } catch (err) { showError(err.message); }
-  }
-  async function exportSession() {
-    if (!currentSession) return;
-    try {
-      const blob = await fetchBlob(`/api/v1/admin/sessions/${currentSession.id}/export`);
+      const blob = await fetchBlob(`/api/v1/admin/sessions/${id}/export`);
       const url = URL.createObjectURL(blob);
       const a = document.createElement('a');
       a.href = url;
-      a.download = `session-${currentSession.id}.zip`;
+      a.download = `session-${id}.zip`;
       document.body.appendChild(a);
       a.click();
       a.remove();
       URL.revokeObjectURL(url);
-    } catch (err) { showError(err.message); }
+    } catch (err) { setModalError(err.message); }
   }
 
-  // ---------- metrics / audit ----------
-  async function loadMetrics() {
-    const data = await api('/api/v1/admin/metrics');
-    $('metrics-pre').textContent = JSON.stringify(data, null, 2);
+  async function assessSession(id) {
+    try {
+      await api(`/api/v1/admin/sessions/${id}/assess`, 'POST');
+      setModalError('');
+      const note = $('assessment-note');
+      if (note) {
+        note.textContent = 'Проверка запущена. Обновите карточку через несколько секунд.';
+        note.classList.remove('hidden');
+      }
+      setTimeout(async () => {
+        if (modal.open) {
+          try {
+            const card = await api(`/api/v1/admin/sessions/${id}`);
+            if (modal.open) {
+              currentSession = card;
+              const newHtml = sessionModalHtml(card);
+              modal.innerHTML = `<div class="modal-card">${newHtml}</div>`;
+              attachSessionModalEvents(card);
+            }
+          } catch (_) {}
+        }
+      }, 1800);
+    } catch (err) { setModalError(err.message); }
   }
-  async function loadAudit() {
-    const data = await api('/api/v1/admin/audit?limit=50');
-    const el = $('audit-list');
-    if (!data.items.length) { el.textContent = 'Журнал пуст'; return; }
-    let html = '<table><tr><th>Время</th><th>Кто</th><th>Действие</th><th>Объект</th><th>ID</th></tr>';
-    for (const i of data.items) {
-      html += `<tr><td>${esc(i.created_at || '')}</td><td>${esc(i.actor)}</td><td>${esc(i.action)}</td><td>${esc(i.entity)}</td><td>${esc(i.entity_id)}</td></tr>`;
+
+  async function finalizeAssessment(card) {
+    const assessment = card.assessment;
+    if (!assessment) return;
+    const original = new Map((assessment.criteria_results || []).map((r) => [r.id, r]));
+    const rows = Array.from(document.querySelectorAll('.assessment-editor .editor-row'));
+    const criteriaResults = rows.map((row) => {
+      const id = row.dataset.criterionId;
+      const levelEl = row.querySelector('.editor-level');
+      const justification = (row.querySelector('.editor-justification').value || '').trim();
+      const prev = original.get(id) || {};
+      return {
+        id,
+        level: Number(levelEl.value),
+        justification,
+        evidence: prev.evidence || [],
+      };
+    });
+    const summary = ($('assessment-summary') || {}).value || '';
+    const gaps = (($('assessment-gaps') || {}).value || '').split('\n').map((s) => s.trim()).filter(Boolean);
+    const recommended = ($('assessment-followup') || {}).value || '';
+    try {
+      await api(`/api/v1/admin/assessments/${assessment.id}/finalize`, 'POST', {
+        criteria_results: criteriaResults,
+        summary,
+        gaps,
+        recommended_followup: recommended,
+      });
+      await openSession(card.id);
+      await loadAll();
+    } catch (err) { setModalError(err.message); }
+  }
+
+  // ---------- events ----------
+  $('login-form').addEventListener('submit', async (event) => {
+    event.preventDefault();
+    showLoginError('');
+    try {
+      await login($('login-email').value.trim(), $('login-password').value);
+      await boot();
+    } catch (err) {
+      showLoginError(err.message || 'Не удалось войти');
     }
-    el.innerHTML = html + '</table>';
-  }
-
-  // ---------- event wiring ----------
-  $('login-btn').addEventListener('click', login);
-  $('login-password').addEventListener('keydown', (e) => { if (e.key === 'Enter') login(); });
+  });
   $('logout-btn').addEventListener('click', logout);
-
-  document.querySelectorAll('.tabs button[data-tab]').forEach((btn) => {
-    btn.addEventListener('click', () => switchTab(btn.dataset.tab));
+  $('refresh-btn').addEventListener('click', () => loadAll());
+  $('open-audit-btn').addEventListener('click', openAuditModal);
+  $('new-pipeline-btn').addEventListener('click', () => openPipelineModal());
+  $('new-model-btn').addEventListener('click', () => {
+    if (modelTab === 'dialog') openDialogModelModal();
+    else openVerifierModelModal();
   });
-
-  $('dialog-save-btn').addEventListener('click', saveDialog);
-  $('dialog-reset-btn').addEventListener('click', resetDialogForm);
-  $('verifier-save-btn').addEventListener('click', saveVerifier);
-  $('verifier-reset-btn').addEventListener('click', resetVerifierForm);
-  $('pipeline-save-btn').addEventListener('click', savePipeline);
-  $('pipeline-reset-btn').addEventListener('click', resetPipelineForm);
   $('link-generate-btn').addEventListener('click', generateLinks);
-  $('link-pipeline').addEventListener('change', () => loadLinksForPipeline($('link-pipeline').value).catch((e) => showError(e.message)));
-  $('session-search-btn').addEventListener('click', () => loadSessions().catch((e) => showError(e.message)));
-  $('session-assess-btn').addEventListener('click', async () => {
-    if (!currentSession) return;
-    try {
-      await api(`/api/v1/admin/sessions/${currentSession.id}/assess`, 'POST');
-      await loadMetrics();
-      alert('Проверка поставлена в очередь');
-    } catch (err) { showError(err.message); }
-  });
-  $('session-export-btn').addEventListener('click', exportSession);
+  $('link-pipeline').addEventListener('change', () => loadLinksForSelected());
+  $('session-search-btn').addEventListener('click', () => loadSessionsFiltered());
 
-  $('dialog-list').addEventListener('click', (e) => {
-    const btn = e.target.closest('[data-action="edit-dialog"]');
-    if (!btn) return;
-    const m = dialogModels.find((x) => x.id === btn.dataset.id);
-    if (m) fillDialogForm(m);
+  modal.addEventListener('click', (event) => {
+    if (event.target === modal) closeModal();
   });
-  $('verifier-list').addEventListener('click', (e) => {
-    const btn = e.target.closest('[data-action="edit-verifier"]');
-    if (!btn) return;
-    const m = verifierModels.find((x) => x.id === btn.dataset.id);
-    if (m) fillVerifierForm(m);
-  });
-  $('pipeline-list').addEventListener('click', (e) => {
-    const btn = e.target.closest('[data-action]');
-    if (!btn) return;
-    if (btn.dataset.action === 'edit-pipeline') {
-      const p = pipelines.find((x) => x.id === btn.dataset.id);
-      if (p) fillPipelineForm(p);
-    } else if (btn.dataset.action === 'activate-pipeline') {
-      changePipelineStatus(btn.dataset.id, 'active');
-    } else if (btn.dataset.action === 'archive-pipeline') {
-      changePipelineStatus(btn.dataset.id, 'archived');
+  modal.addEventListener('close', () => { modal.innerHTML = ''; });
+
+  document.addEventListener('click', (event) => {
+    const nav = event.target.closest('[data-nav]');
+    if (nav) {
+      setView(nav.dataset.nav);
+      loadAll();
+      return;
+    }
+    const go = event.target.closest('[data-go]');
+    if (go) {
+      setView(go.dataset.go);
+      loadAll();
+      return;
+    }
+    const close = event.target.closest('[data-modal-close]');
+    if (close) {
+      closeModal();
+      return;
+    }
+    const openSessionBtn = event.target.closest('[data-open-session]');
+    if (openSessionBtn) {
+      openSession(openSessionBtn.dataset.openSession);
+      return;
+    }
+    const modelTabBtn = event.target.closest('[data-model-tab]');
+    if (modelTabBtn) {
+      modelTab = modelTabBtn.dataset.modelTab;
+      renderModels();
+      return;
+    }
+    const editDialog = event.target.closest('[data-edit-dialog]');
+    if (editDialog) {
+      const model = dialogById(editDialog.dataset.editDialog);
+      if (model) openDialogModelModal(model);
+      return;
+    }
+    const editVerifier = event.target.closest('[data-edit-verifier]');
+    if (editVerifier) {
+      const model = verifierById(editVerifier.dataset.editVerifier);
+      if (model) openVerifierModelModal(model);
+      return;
+    }
+    const editPipeline = event.target.closest('[data-edit-pipeline]');
+    if (editPipeline) {
+      const pipeline = pipelineById(editPipeline.dataset.editPipeline);
+      if (pipeline) openPipelineModal(pipeline);
+      return;
+    }
+    const activate = event.target.closest('[data-activate-pipeline]');
+    if (activate) {
+      setPipelineStatus(activate.dataset.activatePipeline, 'active');
+      return;
+    }
+    const archive = event.target.closest('[data-archive-pipeline]');
+    if (archive) {
+      setPipelineStatus(archive.dataset.archivePipeline, 'archived');
+      return;
+    }
+    const genLinks = event.target.closest('[data-generate-links]');
+    if (genLinks) {
+      preferredLinkPipeline = genLinks.dataset.generateLinks;
+      setView('links');
+      loadAll();
+      return;
+    }
+    const revoke = event.target.closest('[data-revoke-link]');
+    if (revoke) {
+      if (!confirm('Отозвать ссылку? Студент больше не сможет открыть защиту.')) return;
+      api(`/api/v1/admin/links/${revoke.dataset.revokeLink}/revoke`, 'POST')
+        .then(() => loadLinksForSelected())
+        .catch((err) => showError(err.message));
+      return;
+    }
+    const copy = event.target.closest('[data-copy-url]');
+    if (copy) {
+      const text = copy.dataset.copyUrl;
+      const done = () => {
+        const old = copy.textContent;
+        copy.textContent = 'Скопировано';
+        setTimeout(() => { copy.textContent = old; }, 1400);
+      };
+      if (navigator.clipboard && navigator.clipboard.writeText) {
+        navigator.clipboard.writeText(text).then(done).catch(() => prompt('Скопируйте ссылку:', text));
+      } else {
+        prompt('Скопируйте ссылку:', text);
+      }
     }
   });
-  $('link-list').addEventListener('click', async (e) => {
-    const btn = e.target.closest('[data-action="revoke-link"]');
-    if (!btn) return;
-    if (!confirm('Отозвать ссылку?')) return;
-    try {
-      await api(`/api/v1/admin/links/${btn.dataset.id}/revoke`, 'POST');
-      await loadLinksForPipeline($('link-pipeline').value);
-    } catch (err) { showError(err.message); }
-  });
-  $('session-list').addEventListener('click', (e) => {
-    const btn = e.target.closest('[data-action="open-session"]');
-    if (!btn) return;
-    loadSessionCard(btn.dataset.id).catch((err) => showError(err.message));
-  });
-  $('session-meta').addEventListener('click', (e) => {
-    const btn = e.target.closest('[data-action="play-user-audio"]');
-    if (btn) playAudio(`/api/v1/admin/sessions/${btn.dataset.id}/user-audio`);
-  });
-  $('session-turns').addEventListener('click', (e) => {
-    const btn = e.target.closest('[data-action="play-turn-audio"]');
-    if (btn) playAudio(`/api/v1/admin/turns/${btn.dataset.id}/audio`);
-  });
-  $('session-assessment').addEventListener('click', (e) => {
-    const btn = e.target.closest('[data-action="finalize-assessment"]');
-    if (btn) finalizeAssessment(btn.dataset.id);
-  });
 
-  if (token) showApp();
-  else logout();
+  if (token) boot();
+  else showLogin();
 })();

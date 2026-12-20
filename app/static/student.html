@@ -3,48 +3,151 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <title>Голосовая защита — Voice Defence</title>
-  <link rel="stylesheet" href="/static/style.css">
+  <title>Голосовая защита результатов — Voice Defence</title>
+  <link rel="icon" href="data:image/svg+xml,%3Csvg%20xmlns='http://www.w3.org/2000/svg'%20viewBox='0%200%2064%2064'%3E%3Crect%20width='64'%20height='64'%20rx='16'%20fill='%234f46e5'/%3E%3Ctext%20x='32'%20y='44'%20font-size='34'%20font-family='Arial'%20font-weight='700'%20text-anchor='middle'%20fill='white'%3EV%3C/text%3E%3C/svg%3E">
+  <link rel="stylesheet" href="/static/student.css">
 </head>
 <body>
-<main class="container">
-  <header>
-    <h1>Голосовая защита</h1>
-    <div id="status" class="status">Загрузка…</div>
+<div class="bg-orb bg-orb-1"></div>
+<div class="bg-orb bg-orb-2"></div>
+
+<main class="student-app">
+  <header class="brandbar">
+    <div class="brand-name"><span class="brand-dot"></span> Voice Defence</div>
+    <div class="brand-tag">Онлайн-защита</div>
   </header>
 
-  <div id="error" class="error hidden"></div>
+  <div id="error-banner" class="error-banner hidden" role="alert"></div>
 
-  <section id="consent-section" class="card">
-    <h2>Согласие</h2>
-    <pre id="consent-text"></pre>
-    <label><input type="checkbox" id="consent-checkbox"> Я ознакомлен(а) и согласен(на) на запись и обработку</label>
-    <button id="consent-btn">Принять участие</button>
+  <section id="loading-view" class="surface loading-view">
+    <div class="loader"></div>
+    <p>Загружаем страницу защиты…</p>
   </section>
 
-  <section id="files-section" class="card">
-    <h2>Материалы сдачи</h2>
-    <p class="hint">Допустимые типы: <span id="allowed-types"></span>. Лимит: <span id="file-limits"></span></p>
-    <input type="file" id="file-input" multiple>
-    <div id="upload-status" class="hint"></div>
-    <ul id="file-list"></ul>
+  <section id="fatal-view" class="surface fatal-view hidden">
+    <div class="fatal-icon">!</div>
+    <h1>Ссылка недоступна</h1>
+    <p id="fatal-text">Не удалось открыть страницу защиты.</p>
   </section>
 
-  <section id="call-section" class="card">
-    <h2>Голосовой диалог</h2>
-    <p class="hint">Лучше использовать наушники. Разрешите доступ к микрофону.</p>
-    <div class="row">
-      <button id="start-btn">Начать разговор</button>
-      <button id="interrupt-btn" class="secondary" disabled>Перебить</button>
-      <button id="finish-btn" class="danger" disabled>Завершить</button>
-    </div>
-    <div id="transcript" class="transcript"></div>
-    <div class="row">
-      <input type="text" id="text-input" placeholder="Ваш ответ текстом">
-      <button id="send-text-btn" class="secondary">Отправить</button>
-    </div>
+  <section id="completed-view" class="surface completed-view hidden">
+    <div class="success-mark">✓</div>
+    <p class="eyebrow">Готово</p>
+    <h1>Защита завершена</h1>
+    <p class="lead">Ваши ответы и материалы отправлены на проверку. Спасибо!</p>
+    <p class="muted">Можно закрыть эту страницу.</p>
+  </section>
+
+  <section id="wizard-view" class="hidden">
+    <ol class="steps" aria-label="Этапы защиты">
+      <li data-step="1" class="step active"><span class="step-index">1</span><span>Знакомство</span></li>
+      <li data-step="2" class="step"><span class="step-index">2</span><span>Материалы</span></li>
+      <li data-step="3" class="step"><span class="step-index">3</span><span>Защита</span></li>
+    </ol>
+
+    <section id="step-1" class="surface step-panel">
+      <p class="eyebrow" id="step1-pipeline"></p>
+      <h1>Голосовая защита результатов</h1>
+      <p class="lead">Здравствуйте, <strong id="student-label">студент</strong>. Вам предстоит защитить результаты работы перед экзаменатором.</p>
+      <p class="muted">Ниже — коротко о том, что произойдёт. Займёт несколько минут.</p>
+
+      <div class="stages">
+        <article class="stage-card">
+          <span class="stage-num">01</span>
+          <div>
+            <h3>Материалы</h3>
+            <p>Загрузите файлы, которые нужно учесть при проверке: код, отчёт, презентацию или данные.</p>
+          </div>
+        </article>
+        <article class="stage-card">
+          <span class="stage-num">02</span>
+          <div>
+            <h3>Голосовая защита</h3>
+            <p>Экзаменатор задаст вопросы. Отвечайте голосом; можно перебивать и уточнять.</p>
+          </div>
+        </article>
+        <article class="stage-card">
+          <span class="stage-num">03</span>
+          <div>
+            <h3>Проверка</h3>
+            <p>После завершения ответы и материалы уходят на проверку преподавателю.</p>
+          </div>
+        </article>
+      </div>
+
+      <div class="consent-box">
+        <h3>Согласие на обработку</h3>
+        <p id="consent-text" class="consent-text"></p>
+        <label class="checkbox-row">
+          <input type="checkbox" id="consent-checkbox">
+          <span>Я ознакомлен(а) и согласен(на) с условиями</span>
+        </label>
+        <button id="consent-btn" class="primary" disabled>Принять и продолжить</button>
+      </div>
+    </section>
+
+    <section id="step-2" class="surface step-panel hidden">
+      <div class="section-head">
+        <div>
+          <p class="eyebrow">Шаг 2</p>
+          <h2>Материалы сдачи</h2>
+          <p id="file-limits" class="muted"></p>
+        </div>
+      </div>
+
+      <div id="upload-area">
+        <div id="dropzone" class="dropzone" tabindex="0" role="button" aria-label="Загрузить файлы">
+          <input type="file" id="file-input" multiple hidden>
+          <div class="drop-icon">↑</div>
+          <p><strong>Перетащите файлы сюда</strong> или нажмите, чтобы выбрать</p>
+          <p id="allowed-types" class="muted small"></p>
+        </div>
+        <div id="upload-progress" class="upload-progress"></div>
+      </div>
+
+      <div id="files-locked" class="locked-note hidden">
+        Материалы уже приняты. Можно продолжить защиту.
+      </div>
+
+      <div id="file-list" class="file-list"></div>
+
+      <div class="step-actions">
+        <button id="start-btn" class="primary large">Начать голосовую защиту результатов</button>
+      </div>
+    </section>
+
+    <section id="step-3" class="surface step-panel hidden">
+      <div class="call-head">
+        <div>
+          <p class="eyebrow" id="call-pipeline-name"></p>
+          <h2>Голосовая защита</h2>
+        </div>
+        <div id="status" class="status-pill">Подключение…</div>
+      </div>
+
+      <div id="transcript" class="conversation" aria-live="polite"></div>
+
+      <div class="call-footer">
+        <p id="mic-hint" class="mic-hint">Говорите обычным голосом. Экзаменатор сам поймёт, когда вы закончили.</p>
+        <button id="finish-btn" class="primary large finish-btn" disabled>Завершить и сдать голосовую защиту результатов</button>
+      </div>
+
+      <details class="text-fallback">
+        <summary>Ответить текстом</summary>
+        <div class="text-fallback-row">
+          <input type="text" id="text-input" placeholder="Ваш ответ текстом" autocomplete="off">
+          <button id="send-text-btn" class="secondary">Отправить</button>
+        </div>
+      </details>
+
+      <div id="retry-box" class="retry-box hidden">
+        <p>Соединение прервано. Попробуйте начать защиту ещё раз — прогресс сохранится.</p>
+        <button id="retry-btn" class="secondary">Вернуться к материалам</button>
+      </div>
+    </section>
   </section>
 </main>
+
 <script src="/static/student.js"></script>
 </body>
 </html>
