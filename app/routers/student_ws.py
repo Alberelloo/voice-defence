@@ -11,8 +11,11 @@ from typing import Any
 from fastapi import APIRouter, WebSocket, WebSocketDisconnect
 from sqlalchemy import func
 
+from app.config import get_settings
+from app.cost import compute_cost, parse_cost_rates
 from app.db import SessionLocal
 from app.errors import ApiError
+from app.logging_utils import log_event
 from app.models import Link, Session, SubmissionFile, Turn
 from app.routers.student import resolve_link
 from app.verification import schedule_verification
@@ -44,6 +47,7 @@ class CallState:
     stopped: bool = False
     grace_seconds: float = 60.0
     websocket: Any = None
+    settings: Any = None
     send_lock: asyncio.Lock = field(default_factory=asyncio.Lock)
 
 
@@ -221,6 +225,10 @@ def _finalize_stale_session(session_id: str) -> None:
         )
         status = "completed" if student_count >= 1 else "failed"
         error = None if status == "completed" else "client_disconnected"
+        rates = parse_cost_rates(get_settings())
+        usage = dict(session.usage_cost or {})
+        usage["cost"] = compute_cost(session.provider, usage, rates)
+        session.usage_cost = usage
         session.status = status
         session.error = error
         session.ended_at = _now()
@@ -231,6 +239,7 @@ def _finalize_stale_session(session_id: str) -> None:
             elif link.status == "in_progress":
                 link.status = "opened"
         db.commit()
+        log_event("session.stale_finalized", session_id=session.id, provider=session.provider, status=status)
         if status == "completed":
             schedule_verification(db, session_id)
 
@@ -251,6 +260,15 @@ async def _finalize_state(state: CallState, status: str, error: str | None = Non
         if session is None:
             return
         if session.status == "in_progress":
+            rates = {}
+            if state.settings is not None:
+                try:
+                    rates = parse_cost_rates(state.settings)
+                except Exception:
+                    rates = {}
+            usage = dict(session.usage_cost or {})
+            usage["cost"] = compute_cost(session.provider, usage, rates)
+            session.usage_cost = usage
             session.status = status
             session.error = error
             session.ended_at = _now()
@@ -261,6 +279,7 @@ async def _finalize_state(state: CallState, status: str, error: str | None = Non
                 elif link.status == "in_progress":
                     link.status = "opened"
             db.commit()
+            log_event("session.finished", session_id=session.id, provider=session.provider, status=status)
             if status == "completed":
                 schedule_verification(db, session.id)
 
@@ -361,6 +380,7 @@ async def _handle_backend_event(event: Event, state: CallState) -> None:
             },
         )
     elif event.type == "error":
+        log_event("provider.error", session_id=state.session_id, code=event.code or "provider_error")
         await _send(state, {"type": "error", "code": event.code or "provider_error", "message": event.message or ""})
         await _finalize_state(state, "failed", error="provider_error")
         await state.websocket.close(code=4001)
@@ -479,8 +499,10 @@ async def student_call_ws(websocket: WebSocket, token: str):
             store=store,
             max_turns=config.max_turns,
             websocket=websocket,
+            settings=getattr(websocket.app.state, "settings", None),
             grace_seconds=float(getattr(websocket.app.state, "grace_seconds", 60.0)),
         )
+        log_event("session.started", session_id=session.id, provider=session.provider)
         _load_user_audio(state)
         with SessionLocal() as count_db:
             state.student_turns = (

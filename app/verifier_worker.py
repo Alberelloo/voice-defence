@@ -7,6 +7,7 @@ from datetime import datetime, timezone
 from app.config import get_settings
 from app.db import SessionLocal
 from app.llm import ProviderUnavailable, call_llm, parse_providers
+from app.logging_utils import log_event
 from app.models import (
     Assessment,
     Job,
@@ -25,6 +26,12 @@ def _fail(db, job: Job, code: str) -> None:
     job.status = "failed"
     job.last_error = code
     db.commit()
+    log_event(
+        "verifier.failed",
+        session_id=(job.payload or {}).get("session_id"),
+        job_id=job.id,
+        code=code,
+    )
 
 
 def _validate_output(data, criteria: list) -> bool:
@@ -236,6 +243,7 @@ def process_job(
         job.status = "done"
         job.last_error = None
         db.commit()
+        log_event("verifier.done", session_id=session.id, job_id=job.id)
 
 
 def run_pending_jobs(limit: int = 10, **kwargs) -> int:

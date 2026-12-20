@@ -6,6 +6,7 @@ from fastapi.responses import JSONResponse
 from sqlalchemy import text
 
 from app.config import Settings, get_settings
+from app.cost import parse_cost_rates
 from app.db import SessionLocal, check_db, engine
 from app.errors import ApiError, api_error_handler
 from app.object_store import MinioObjectStore, ObjectStore
@@ -15,6 +16,7 @@ from app.routers import (
     admin_dialog_models,
     admin_export,
     admin_links,
+    admin_metrics,
     admin_pipelines,
     admin_sessions,
     admin_verifier_models,
@@ -32,6 +34,7 @@ def create_app(
     grace_seconds: float = 60.0,
 ) -> FastAPI:
     settings = settings or get_settings()
+    parse_cost_rates(settings)  # невалидный COST_RATES — ошибка на старте
 
     if object_store is None:
         object_store = MinioObjectStore(
@@ -86,6 +89,7 @@ def create_app(
     app.include_router(student_ws.router)
     app.include_router(admin_sessions.router)
     app.include_router(admin_export.router)
+    app.include_router(admin_metrics.router)
 
     @app.get("/healthz")
     def healthz():
