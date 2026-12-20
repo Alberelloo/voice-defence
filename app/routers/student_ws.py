@@ -24,7 +24,7 @@ from app.voice.base import Event, SessionConfig
 router = APIRouter()
 
 ACTIVE_SESSIONS: set[str] = set()
-ACTIVE_LINKS: set[str] = set()
+ACTIVE_LINKS: dict[str, str] = {}
 
 
 def _now() -> datetime:
@@ -242,7 +242,8 @@ def _finalize_stale_session(session_id: str) -> None:
             elif link.status == "in_progress":
                 link.status = "opened"
         db.commit()
-        ACTIVE_LINKS.discard(session.link_id)
+        if ACTIVE_LINKS.get(session.link_id) == session.id:
+            ACTIVE_LINKS.pop(session.link_id, None)
         log_event("session.stale_finalized", session_id=session.id, provider=session.provider, status=status)
         if status == "completed":
             schedule_verification(db, session_id)
@@ -258,7 +259,8 @@ async def _finalize_state(state: CallState, status: str, error: str | None = Non
         return
     state.finalized = True
     ACTIVE_SESSIONS.discard(state.session_id)
-    ACTIVE_LINKS.discard(state.link_id)
+    if ACTIVE_LINKS.get(state.link_id) == state.session_id:
+        ACTIVE_LINKS.pop(state.link_id, None)
     _persist_user_audio(state)
     with SessionLocal() as db:
         session = db.get(Session, state.session_id)
@@ -560,7 +562,7 @@ async def student_call_ws(websocket: WebSocket, token: str):
                 .count()
             )
         ACTIVE_SESSIONS.add(session.id)
-        ACTIVE_LINKS.add(link.id)
+        ACTIVE_LINKS[link.id] = session.id
 
         await websocket.send_json({"type": "session_created", "session_id": session.id})
 
@@ -648,12 +650,14 @@ async def student_call_ws(websocket: WebSocket, token: str):
         except WebSocketDisconnect:
             if not state.finalized:
                 ACTIVE_SESSIONS.discard(session.id)
-                ACTIVE_LINKS.discard(link.id)
+                if ACTIVE_LINKS.get(link.id) == session.id:
+                    ACTIVE_LINKS.pop(link.id, None)
                 _persist_user_audio(state)
                 asyncio.create_task(_grace_finalize(session.id, state.grace_seconds))
         finally:
             ACTIVE_SESSIONS.discard(session.id)
-            ACTIVE_LINKS.discard(link.id)
+            if ACTIVE_LINKS.get(link.id) == session.id:
+                ACTIVE_LINKS.pop(link.id, None)
             duration_task.cancel()
             try:
                 await duration_task

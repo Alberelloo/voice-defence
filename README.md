@@ -104,12 +104,16 @@ cp .env.example .env        # заполнить DATABASE_URL / S3_* / JWT_SECRE
 # 3. зависимости (PostgreSQL + MinIO)
 docker compose up -d postgres minio minio-init
 
-# 4. миграции и запуск
+# 4. миграции и запуск API
 .\.venv\Scripts\alembic upgrade head
 .\.venv\Scripts\uvicorn app.main:app --reload --port 8000
 
-# 5. проверка
+# 5. воркер проверки (в отдельном терминале)
+.\.venv\Scripts\python -m app.verifier_worker
+
+# 6. проверка и интерфейс
 curl http://localhost:8000/healthz
+# админка: http://localhost:8000/admin
 ```
 
 Тесты: `.\.venv\Scripts\python -m pytest tests -q`.  
