@@ -239,8 +239,11 @@ h3 { font-size: 1rem; margin-bottom: 6px; }
   color: #4b5563;
   background: transparent;
   padding: 10px 12px;
+  border: 0;
+  border-radius: 12px;
 }
 .ghost:hover:not(:disabled) { background: #f3f4f6; }
+.ghost:focus-visible { outline: 2px solid rgba(99, 102, 241, .4); outline-offset: 2px; }
 .large { padding: 14px 22px; font-size: 1rem; }
 .finish-btn { width: 100%; margin-top: 10px; }
 
