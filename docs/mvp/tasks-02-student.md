@@ -37,9 +37,11 @@
   "student_label": "Иванов",
   "consent_required": true,
   "consent_accepted": false,
-  "callable": true
+  "callable": true,
+  "session": {"id": "uuid", "status": "in_progress", "turns": [{"seq": 1, "role": "student", "text": "..."}]}
 }
 ```
+`session` = последняя незавершённая сессия ссылки (или `null`); используется для показа истории после перезагрузки.
 Ошибки: `404 link_invalid`, `403 link_expired`, `403 link_revoked`.
 
 ### Корнер-кейсы

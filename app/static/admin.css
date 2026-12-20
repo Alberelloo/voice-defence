@@ -117,6 +117,7 @@ h2 { font-size: 1.15rem; margin-bottom: 4px; }
   display: flex; align-items: flex-start; justify-content: space-between; gap: 16px;
   margin-bottom: 22px;
 }
+.topbar-actions { display: flex; align-items: center; justify-content: flex-end; gap: 8px; flex-wrap: wrap; }
 .topbar h1 { margin-bottom: 2px; }
 .topbar p { margin: 0; }
 .error-banner {
@@ -231,6 +232,31 @@ tr.clickable:hover td { background: #fafbff; }
 .bar-list { display: grid; gap: 12px; }
 .bar-row { display: grid; gap: 5px; }
 .bar-foot { display: flex; align-items: center; justify-content: space-between; gap: 8px; flex-wrap: wrap; }
+.overview-pipelines-card { margin-top: 16px; }
+.overview-count { margin: 0 0 8px; }
+.active-pipeline-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(430px, 1fr)); gap: 14px; }
+.active-pipeline-card { border: 1px solid var(--line); border-radius: 18px; padding: 16px; background: #fff; }
+.active-pipeline-head { display: flex; align-items: flex-start; justify-content: space-between; gap: 12px; }
+.active-pipeline-actions { display: flex; gap: 8px; flex-wrap: wrap; justify-content: flex-end; }
+.pipeline-metrics { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 10px; margin: 14px 0; }
+.pipeline-metrics > div { display: flex; flex-direction: column; gap: 3px; border: 1px solid var(--line); border-radius: 14px; padding: 10px 12px; background: #fafbff; min-width: 0; }
+.pipeline-metrics strong { font-size: 1.08rem; }
+.pipeline-metrics .stat-label { font-size: .7rem; }
+.pipeline-statuses { display: grid; grid-template-columns: 1fr 1fr; gap: 16px; padding-top: 12px; border-top: 1px solid var(--line); }
+.status-block { min-width: 0; }
+.status-head { display: flex; align-items: baseline; justify-content: space-between; gap: 10px; margin-bottom: 7px; }
+.segbar { display: flex; height: 10px; border-radius: 999px; overflow: hidden; background: #eef1f7; }
+.seg { height: 100%; min-width: 3px; }
+.status-legend { display: flex; flex-wrap: wrap; gap: 6px 12px; margin-top: 8px; font-size: .78rem; }
+.status-legend-item { display: inline-flex; align-items: center; gap: 6px; color: var(--muted); }
+.status-dot { width: 8px; height: 8px; border-radius: 50%; display: inline-block; flex: 0 0 auto; }
+.seg-completed, .dot-completed { background: #10b981; }
+.seg-failed, .dot-failed { background: #ef4444; }
+.seg-in-progress, .dot-in-progress { background: #f59e0b; }
+.seg-created, .dot-created { background: #6366f1; }
+.seg-opened, .dot-opened { background: #0ea5e9; }
+.seg-revoked, .dot-revoked { background: #9ca3af; }
+.seg-expired, .dot-expired { background: #d1d5db; }
 .cost-model-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; margin: 0 0 12px; }
 .cost-model-card { display: flex; flex-direction: column; gap: 4px; border: 1px solid var(--line); border-radius: 14px; padding: 10px 12px; background: #fafbff; }
 .cost-model-card strong { font-size: .95rem; }
@@ -346,6 +372,11 @@ dialog.modal::backdrop { background: rgba(15, 23, 42, .5); backdrop-filter: blur
   .intro-step-row { grid-template-columns: 1fr; }
   .intro-step-row .remove-intro-step { margin-top: 0; }
   .cost-model-grid { grid-template-columns: 1fr; }
+  .active-pipeline-grid { grid-template-columns: 1fr; }
+  .active-pipeline-head { flex-direction: column; }
+  .active-pipeline-actions { justify-content: flex-start; }
+  .pipeline-metrics { grid-template-columns: 1fr; }
+  .pipeline-statuses { grid-template-columns: 1fr; }
   .stats-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
   .page-actions { align-items: flex-start; }
   .editor-row { grid-template-columns: 1fr; }

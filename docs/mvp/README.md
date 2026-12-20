@@ -229,7 +229,8 @@ class VoiceBackend:
 `SessionConfig`: provider, model_id, voice, language, role_prompt, question_bank, probing_instructions, turn_detection, max_turns, max_duration_s, file_context (краткая карточка сдачи).
 
 Нормализованные `Event` (поле `type`):
-- `session_created` `{provider_session_id}`
+- `session_created` `{provider_session_id, resumed}`
+- `history` `{session_id, turns}` — история реплик при продолжении уже начатой сессии
 - `ready`
 - `user_transcript` `{text, final}`
 - `agent_text` `{text, final}`
@@ -258,7 +259,7 @@ class VoiceBackend:
 - `finish` — завершить сессию.
 - `ping` — `pong`.
 
-Сервер → клиент: типы из §8 (`session_created`, `ready`, `user_transcript`, `user_speech_started`, `agent_text`, `agent_audio`, `agent_turn_start/end`, `tool_event`, `interrupted`, `error`, `usage`, `finished`) + `paused`, `resumed`, `pong`.
+Сервер → клиент: типы из §8 (`session_created`, `history`, `ready`, `user_transcript`, `user_speech_started`, `agent_text`, `agent_audio`, `agent_turn_start/end`, `tool_event`, `interrupted`, `error`, `usage`, `finished`) + `paused`, `resumed`, `pong`.
 
 Коды закрытия WS: `1000` — норма; `4401` — `unauthorized`/`link_invalid`; `4409` — `link_expired`/`link_revoked`; `4001` — `provider_error`; `4002` — `limit_reached`.
 
@@ -293,7 +294,7 @@ class VoiceBackend:
 - IN-7. Числа/оценки проверяющая модель не выводит как истину — она пишет черновик; `finalized` только после действия человека.
 - IN-8. Повторный запуск проверки по завершённой сессии создаёт новый `jobs` (или обновляет существующий `pending`), но не дублирует `assessments` (idempotency по `session_id`).
 - IN-9. Каждое мутирующее действие админа (create/update модели и пайплайна, generate/revoke ссылки, finalize оценки) пишет строку в `audit_logs` с actor=email.
-- IN-10. При обрыве WS-соединения сессия остаётся `in_progress` в grace-окне (60 с) и допускает resume; по истечении окна финализируется.
+- IN-10. При обрыве WS-соединения сессия остаётся `in_progress` и допускает resume до окончания `max_duration_s` (+ grace); по истечении срока финализируется. Активное соединение на ту же ссылку заменяется новым без создания второй сессии; история реплик восстанавливается.
 
 ---
 

@@ -288,6 +288,16 @@
     }
   }
 
+  async function goToPipelineSessions(pipelineId) {
+    setView('sessions');
+    await loadAll();
+    const select = $('session-pipeline');
+    if (select && Array.from(select.options).some((option) => option.value === String(pipelineId))) {
+      select.value = String(pipelineId);
+    }
+    await loadSessionsFiltered();
+  }
+
   function setView(name) {
     if (!VIEW_META[name]) return;
     currentView = name;
@@ -327,14 +337,33 @@
       </div>`);
   }
 
+  const SESSION_STATUS_ORDER = ['completed', 'failed', 'in_progress'];
+  const LINK_STATUS_ORDER = ['created', 'opened', 'in_progress', 'completed', 'revoked', 'expired'];
+
+  function statusDistributionHtml(statuses, order, total) {
+    const entries = order
+      .map((status) => ({ status, count: Number((statuses || {})[status] || 0) }))
+      .filter((entry) => entry.count > 0);
+    if (!entries.length) return '<div class="empty-state">Пока нет данных.</div>';
+    const denominator = Math.max(1, Number(total || 0));
+    const segments = entries.map((entry) => {
+      const width = Math.max(2, Math.round((entry.count / denominator) * 100));
+      return `<div class="seg seg-${entry.status.replace('_', '-')}" style="width:${width}%" title="${esc(STATUS_LABELS[entry.status] || entry.status)}: ${entry.count}"></div>`;
+    }).join('');
+    const legend = entries.map((entry) => {
+      const share = Math.round((entry.count / denominator) * 100);
+      return `<span class="status-legend-item"><i class="status-dot dot-${entry.status.replace('_', '-')}"></i>${esc(STATUS_LABELS[entry.status] || entry.status)} — ${entry.count} (${share}%)</span>`;
+    }).join('');
+    return `<div class="segbar">${segments}</div><div class="status-legend">${legend}</div>`;
+  }
+
   function renderOverview() {
     const m = metrics || {};
-    const draftSessions = sessions.filter((s) => s.assessment && s.assessment.status === 'draft');
     const stats = [
       { label: 'Всего сессий', value: m.sessions_total || 0, note: 'за всё время', cls: '' },
       { label: 'Завершено', value: m.sessions_completed || 0, note: 'успешные защиты', cls: 'good' },
       { label: 'Ошибки', value: m.sessions_failed || 0, note: 'провайдер или клиент', cls: (m.sessions_failed || 0) > 0 ? 'bad' : '' },
-      { label: 'Суммарная длительность', value: formatDuration(m.duration_total_s || 0), note: 'по завершённым и текущим', cls: '' },
+      { label: 'Длительность', value: formatDuration(m.duration_total_s || 0), note: 'суммарно по сессиям', cls: '' },
       { label: 'Расходы', value: formatRub(m.cost_total || 0), note: 'диалог + проверка, оценка по COST_RATES', cls: '' },
     ];
     $('overview-stats').innerHTML = stats.map((item) => `
@@ -344,55 +373,54 @@
         <div class="stat-note">${esc(item.note)}</div>
       </div>`).join('');
 
-    const costEntries = (costs && Array.isArray(costs.pipelines)
-      ? costs.pipelines
-          .filter((g) => Number(g.sessions_count || 0) > 0)
-          .map((g) => ({
-            id: g.pipeline_id,
-            name: g.name,
-            sessions: Number(g.sessions_count || 0),
-            cost: Number(g.cost_total || 0),
-            avg: Number(g.cost_avg || 0),
-            dialogCost: Number(g.dialog_cost_total || 0),
-            verifierCost: Number(g.verifier_cost_total || 0),
-            dialogModel: g.dialog_model_name || '',
-            verifierModel: g.verifier_model_name || '',
-          }))
-      : Object.entries(m.cost_by_pipeline || {}).map(([id, value]) => ({
-          id,
-          name: pipelineName(id),
-          sessions: Number(value.sessions || 0),
-          cost: Number(value.cost || 0),
-          avg: Number(value.cost_avg || (Number(value.sessions || 0) ? value.cost / value.sessions : 0)),
-          dialogCost: Number(value.dialog_cost || 0),
-          verifierCost: Number(value.verifier_cost || 0),
-          dialogModel: '',
-          verifierModel: '',
-        }))
-    ).sort((a, b) => b.cost - a.cost);
-    if (!costEntries.length) {
-      $('overview-costs').innerHTML = '<div class="empty-state">Пока нет данных о стоимости.</div>';
+    const activePipelines = (costs && Array.isArray(costs.pipelines) ? costs.pipelines : [])
+      .filter((pipeline) => pipeline.status === 'active');
+    if (!activePipelines.length) {
+      $('overview-active-pipelines').innerHTML = '<div class="empty-state">Активных пайплайнов нет.</div>';
     } else {
-      const max = Math.max(...costEntries.map((e) => e.cost), 0.0001);
-      $('overview-costs').innerHTML = `<div class="bar-list">${costEntries.map((e) => `
-        <div class="bar-row">
-          <div class="bar-label"><strong>${esc(e.name)}</strong><span>${e.sessions} сесс. · ${formatRub(e.cost)} · в среднем ${formatRub(e.avg)}</span></div>
-          <div class="bar-track"><div class="bar-fill" style="width:${Math.max(4, Math.round(e.cost / max * 100))}%"></div></div>
-          <div class="bar-foot">
-            <span class="muted small">Диалог (${esc(e.dialogModel || '—')}): ${formatRub(e.dialogCost)} · Проверка (${esc(e.verifierModel || '—')}): ${formatRub(e.verifierCost)}</span>
-            <button type="button" class="ghost small-btn" data-cost-pipeline="${esc(e.id)}">Разбивка по сессиям</button>
+      $('overview-active-pipelines').innerHTML = `<div class="active-pipeline-grid">${activePipelines.map((pipeline) => {
+        const sessionsCount = Number(pipeline.sessions_count || 0);
+        const linksCount = Number(pipeline.links_count || 0);
+        return `<article class="active-pipeline-card">
+          <div class="active-pipeline-head">
+            <div>
+              <div class="entity-title">${esc(pipeline.name)}</div>
+              <div class="row-wrap" style="margin-top:6px">${statusBadge(pipeline.status)}<span class="badge">сессий: ${sessionsCount}</span><span class="badge">ссылок: ${linksCount}</span></div>
+            </div>
+            <div class="active-pipeline-actions">
+              <button type="button" class="ghost small-btn" data-cost-pipeline="${esc(pipeline.pipeline_id)}">Разбивка по сессиям</button>
+              <button type="button" class="secondary small-btn" data-filter-sessions="${esc(pipeline.pipeline_id)}">Сессии →</button>
+            </div>
           </div>
-        </div>`).join('')}</div>`;
+          <div class="pipeline-metrics">
+            <div><span class="stat-label">Стоимость</span><strong>${esc(formatRub(pipeline.cost_total))}</strong><span class="stat-note">в среднем ${esc(formatRub(pipeline.cost_avg))}</span></div>
+            <div><span class="stat-label">Диалог</span><strong>${esc(formatRub(pipeline.dialog_cost_total))}</strong><span class="stat-note">${esc(pipeline.dialog_model_name || '—')}</span></div>
+            <div><span class="stat-label">Проверка</span><strong>${esc(formatRub(pipeline.verifier_cost_total))}</strong><span class="stat-note">${esc(pipeline.verifier_model_name || '—')}</span></div>
+          </div>
+          <div class="pipeline-statuses">
+            <div class="status-block">
+              <div class="status-head"><strong>Сессии</strong><span class="muted small">создано: ${sessionsCount}</span></div>
+              ${statusDistributionHtml(pipeline.session_statuses, SESSION_STATUS_ORDER, sessionsCount)}
+            </div>
+            <div class="status-block">
+              <div class="status-head"><strong>Ссылки</strong><span class="muted small">создано: ${linksCount}</span></div>
+              ${statusDistributionHtml(pipeline.link_statuses, LINK_STATUS_ORDER, linksCount)}
+            </div>
+          </div>
+        </article>`;
+      }).join('')}</div>`;
     }
 
-    if (!draftSessions.length) {
-      $('overview-drafts').innerHTML = '<div class="empty-state">Черновиков, ожидающих финализации, нет.</div>';
+    const taskSessions = sessions.filter((s) => (s.assessment && s.assessment.status === 'draft') || (s.status === 'completed' && !s.assessment));
+    if (!taskSessions.length) {
+      $('overview-tasks').innerHTML = '<div class="empty-state">Задач на проверку нет.</div>';
     } else {
-      $('overview-drafts').innerHTML = `<div class="table-wrap"><table><thead><tr><th>Студент</th><th>Пайплайн</th><th></th></tr></thead><tbody>${draftSessions.slice(0, 6).map((s) => `
+      $('overview-tasks').innerHTML = `<p class="muted small overview-count">Всего задач: ${taskSessions.length}</p>
+        <div class="table-wrap"><table><thead><tr><th>Студент</th><th>Пайплайн</th><th>Задача</th></tr></thead><tbody>${taskSessions.slice(0, 6).map((s) => `
         <tr class="clickable" data-open-session="${esc(s.id)}">
           <td><div class="cell-main">${esc(s.student_label || 'Без метки')}</div><div class="cell-sub">${esc(formatDateTime(s.created_at))}</div></td>
           <td>${esc(pipelineName(s.pipeline_id))}</td>
-          <td style="text-align:right"><button class="secondary small-btn">Открыть</button></td>
+          <td>${s.assessment ? statusBadge(s.assessment.status) : '<span class="badge warn">не проверено</span>'}</td>
         </tr>`).join('')}</tbody></table></div>`;
     }
 
@@ -402,21 +430,9 @@
     } else {
       $('overview-sessions').innerHTML = `<div class="table-wrap"><table><thead><tr><th>Студент</th><th>Пайплайн</th><th>Статус</th></tr></thead><tbody>${recent.map((s) => `
         <tr class="clickable" data-open-session="${esc(s.id)}">
-          <td><div class="cell-main">${esc(s.student_label || 'Без метки')}</div><div class="cell-sub">${esc(formatDateTime(s.created_at))}</div></td>
+          <td><div class="cell-main">${esc(s.student_label || 'Без метки')}</div><div class="cell-sub">${esc(formatDateTime(s.created_at))} · ${esc(formatRub(s.total_cost != null ? s.total_cost : (s.usage_cost || {}).cost))}</div></td>
           <td>${esc(pipelineName(s.pipeline_id))}</td>
           <td><div class="row-wrap">${statusBadge(s.status)} ${s.assessment ? statusBadge(s.assessment.status) : ''}</div></td>
-        </tr>`).join('')}</tbody></table></div>`;
-    }
-
-    const audit = auditItems.slice(0, 6);
-    if (!audit.length) {
-      $('overview-audit').innerHTML = '<div class="empty-state">Журнал действий пуст.</div>';
-    } else {
-      $('overview-audit').innerHTML = `<div class="table-wrap"><table><thead><tr><th>Время</th><th>Кто</th><th>Действие</th></tr></thead><tbody>${audit.map((item) => `
-        <tr>
-          <td class="small">${esc(formatDateTime(item.created_at))}</td>
-          <td class="small">${esc(item.actor || '—')}</td>
-          <td class="small"><span class="audit-action">${esc(item.action)}</span> · ${esc(item.entity)}</td>
         </tr>`).join('')}</tbody></table></div>`;
     }
   }
@@ -1377,6 +1393,11 @@
     const close = event.target.closest('[data-modal-close]');
     if (close) {
       closeModal();
+      return;
+    }
+    const filterSessionsBtn = event.target.closest('[data-filter-sessions]');
+    if (filterSessionsBtn) {
+      goToPipelineSessions(filterSessionsBtn.dataset.filterSessions);
       return;
     }
     const costPipelineBtn = event.target.closest('[data-cost-pipeline]');

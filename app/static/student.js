@@ -29,6 +29,8 @@
   const callReady = $('call-ready');
   const callLive = $('call-live');
   const readyNote = $('ready-note');
+  const resumeHistory = $('resume-history');
+  const resumeHistoryList = $('resume-history-list');
   const pauseBtn = $('pause-btn');
   const transcript = $('transcript');
   const statusEl = $('status');
@@ -281,6 +283,9 @@
     if (!pageData) return;
     toVoiceBtn.disabled = !pageData.consent_accepted || finished;
     startBtn.disabled = !canStart() || callActive || finished;
+    startBtn.textContent = pageData.link && pageData.link.status === 'in_progress'
+      ? 'Продолжить голосовую защиту результатов'
+      : 'Начать голосовую защиту результатов';
     finishBtn.disabled = !callActive || finishing || finished;
     pauseBtn.disabled = !callActive || finishing || finished || pauseBusy;
     pauseBtn.textContent = paused ? 'Продолжить запись' : 'Пауза записи';
@@ -323,6 +328,7 @@
       consentBtn.textContent = 'Согласие принято';
     }
 
+    applySessionHistory(pageData.session);
     updateControls();
     if (!pageData.consent_accepted) {
       setStep(1);
@@ -330,7 +336,7 @@
     }
     if (pageData.link.status === 'in_progress') {
       setStep(3);
-      showCallReady('У вас есть незавершённая попытка. Нажмите «Начать голосовую защиту результатов», чтобы продолжить.');
+      showCallReady(resumeReadyNote());
     } else {
       setStep(2);
       await refreshFiles();
@@ -681,6 +687,47 @@
     discardAgent = false;
     nextPlayTime = 0;
   }
+  function populateConversation(turns) {
+    resetConversation();
+    (turns || []).forEach((turn) => {
+      const text = String((turn && turn.text) || '');
+      if (!text.trim()) return;
+      appendComplete(turn.role === 'agent' ? 'agent' : 'student', text);
+    });
+  }
+  function renderResumeHistory(turns) {
+    resumeHistoryList.innerHTML = '';
+    const items = (turns || []).filter((turn) => String((turn && turn.text) || '').trim());
+    items.forEach((turn) => {
+      const role = turn.role === 'agent' ? 'agent' : 'student';
+      const row = document.createElement('div');
+      row.className = `resume-turn ${role}`;
+      const roleEl = document.createElement('span');
+      roleEl.className = 'role';
+      roleEl.textContent = role === 'agent' ? 'Экзаменатор' : 'Вы';
+      const textEl = document.createElement('span');
+      textEl.textContent = turn.text;
+      row.append(roleEl, textEl);
+      resumeHistoryList.appendChild(row);
+    });
+    resumeHistory.classList.toggle('hidden', !items.length);
+  }
+  function applySessionHistory(session) {
+    const turns = session && Array.isArray(session.turns) ? session.turns : [];
+    renderResumeHistory(turns);
+    if (turns.length) {
+      populateConversation(turns);
+    } else {
+      resetConversation();
+    }
+  }
+  function resumeReadyNote() {
+    if (!pageData || !pageData.link || pageData.link.status !== 'in_progress') return '';
+    const turns = (pageData.session && pageData.session.turns) || [];
+    return turns.length
+      ? 'Сессия уже начата. История ниже — можно продолжить с того места, где остановились.'
+      : 'У вас есть незавершённая попытка. Нажмите кнопку, чтобы продолжить.';
+  }
 
   // ---------- websocket ----------
   function openSocket() {
@@ -735,6 +782,13 @@
         pauseBtn.disabled = false;
         setStatus('Соединение установлено');
         startCapture();
+        break;
+      case 'history':
+        populateConversation(msg.turns || []);
+        if (pageData) {
+          pageData.session = pageData.session || { id: msg.session_id || null, turns: [] };
+          pageData.session.turns = msg.turns || [];
+        }
         break;
       case 'ready':
         if (!paused) setStatus('Можно говорить', 'ok');
@@ -818,7 +872,11 @@
     paused = false;
     pauseBusy = false;
     discardAgent = false;
-    resetConversation();
+    const historyTurns = pageData && pageData.session && Array.isArray(pageData.session.turns)
+      ? pageData.session.turns
+      : [];
+    if (historyTurns.length) populateConversation(historyTurns);
+    else resetConversation();
     setStep(3);
     showCallLive();
     finishBtn.disabled = true;
@@ -838,11 +896,7 @@
   toVoiceBtn.addEventListener('click', () => {
     clearError();
     setStep(3);
-    showCallReady(
-      pageData && pageData.link && pageData.link.status === 'in_progress'
-        ? 'У вас есть незавершённая попытка. Нажмите «Начать голосовую защиту результатов», чтобы продолжить.'
-        : '',
-    );
+    showCallReady(resumeReadyNote());
     updateControls();
   });
 
@@ -924,7 +978,7 @@
     textInput.value = '';
   }
 
-  retryBtn.addEventListener('click', () => {
+  retryBtn.addEventListener('click', async () => {
     clearError();
     retryBox.classList.add('hidden');
     if (ws) {
@@ -938,11 +992,11 @@
     finishing = false;
     paused = false;
     pauseBusy = false;
+    stopCapture();
+    stopPlayback();
     finishBtn.disabled = true;
     pauseBtn.disabled = true;
-    setStep(3);
-    showCallReady('Соединение прервано. Нажмите «Начать голосовую защиту результатов», чтобы попробовать снова.');
-    updateControls();
+    await loadPage();
   });
 
   loadPage();

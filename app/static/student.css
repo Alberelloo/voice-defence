@@ -274,6 +274,43 @@ h3 { font-size: 1rem; margin-bottom: 6px; }
   flex-wrap: wrap;
   margin-top: 22px;
 }
+.resume-history {
+  margin: 20px auto 0;
+  max-width: 720px;
+  max-height: 260px;
+  overflow-y: auto;
+  text-align: left;
+  padding: 14px;
+  border: 1px solid #e5e9f7;
+  border-radius: 18px;
+  background: #fafbff;
+}
+.resume-history-head {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 10px;
+  margin-bottom: 10px;
+}
+.resume-history-list { display: grid; gap: 8px; }
+.resume-turn {
+  padding: 8px 11px;
+  border-radius: 13px;
+  font-size: .9rem;
+  line-height: 1.45;
+  white-space: pre-wrap;
+}
+.resume-turn.student { margin-left: 28px; background: #eef2ff; }
+.resume-turn.agent { margin-right: 28px; background: #fff; border: 1px solid #e6e9f0; }
+.resume-turn .role {
+  display: block;
+  margin-bottom: 2px;
+  color: var(--muted);
+  font-size: .68rem;
+  font-weight: 800;
+  letter-spacing: .06em;
+  text-transform: uppercase;
+}
 
 .section-head { margin-bottom: 16px; }
 .dropzone {

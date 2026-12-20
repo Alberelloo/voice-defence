@@ -194,6 +194,9 @@ def test_costs_endpoint_includes_pipeline_total_and_session_breakdown():
     assert group["verifier_model_name"] == "V"
     assert group["dialog_cost_total"] == pytest.approx(3.5)
     assert group["verifier_cost_total"] == pytest.approx(0.75)
+    assert group["session_statuses"].get("completed", 0) >= 2
+    assert group["links_count"] >= 1
+    assert group["link_statuses"].get("created", 0) >= 1
     assert sum(item["total_cost"] for item in group["items"]) == pytest.approx(group["cost_total"])
     item = next(i for i in group["items"] if i["dialog_cost"] == 1.5)
     assert item["verifier_cost"] == 0.25

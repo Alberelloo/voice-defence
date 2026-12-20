@@ -24,7 +24,7 @@
 }
 ```
 - FR-14.5. Ошибки провайдера/LLM логируются с `session_id` и `error`.
-- FR-14.6. `GET /api/v1/admin/costs` → `200`: итог в рублях и группы по пайплайнам (`cost_total`, `cost_avg`, `sessions_count`, `dialog_cost_total`, `verifier_cost_total`, `dialog_model_name`, `verifier_model_name`) с разбивкой `items` по сессиям (`dialog_cost`, `verifier_cost`, `total_cost`, `dialog_model_name`, `verifier_model_name`, `student_label`, `status`, `duration_s`).
+- FR-14.6. `GET /api/v1/admin/costs` → `200`: итог в рублях и группы по пайплайнам (`cost_total`, `cost_avg`, `sessions_count`, `dialog_cost_total`, `verifier_cost_total`, `dialog_model_name`, `verifier_model_name`, `session_statuses`, `link_statuses`, `links_count`) с разбивкой `items` по сессиям (`dialog_cost`, `verifier_cost`, `total_cost`, `dialog_model_name`, `verifier_model_name`, `student_label`, `status`, `duration_s`).
 
 ### Корнер-кейсы
 

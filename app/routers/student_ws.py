@@ -25,6 +25,7 @@ router = APIRouter()
 
 ACTIVE_SESSIONS: set[str] = set()
 ACTIVE_LINKS: dict[str, str] = {}
+ACTIVE_STATES: dict[str, "CallState"] = {}
 
 
 def _now() -> datetime:
@@ -46,6 +47,7 @@ class CallState:
     current_agent_sample_rate: int = 24000
     finalized: bool = False
     stopped: bool = False
+    replaced: bool = False
     retry_used: bool = False
     backend: Any = None
     started_at: datetime | None = None
@@ -103,6 +105,25 @@ def _persist_pause_metrics(state: CallState) -> None:
             session.pause_total_s = float(state.pause_total_s)
             session.pause_count = int(state.pause_count)
             db.commit()
+
+
+async def _takeover_active_connection(old_state: CallState, link_id: str) -> None:
+    """Новый сокет забирает ту же сессию; старый закрывается без финализации."""
+    if old_state.replaced or old_state.finalized:
+        return
+    old_state.replaced = True
+    old_state.stopped = True
+    _persist_user_audio(old_state)
+    _persist_pause_metrics(old_state)
+    try:
+        await old_state.websocket.close(code=4009)
+    except Exception:
+        pass
+    ACTIVE_SESSIONS.discard(old_state.session_id)
+    if ACTIVE_LINKS.get(link_id) == old_state.session_id:
+        ACTIVE_LINKS.pop(link_id, None)
+    if ACTIVE_STATES.get(link_id) is old_state:
+        ACTIVE_STATES.pop(link_id, None)
 
 
 def _persist_user_audio(state: CallState) -> None:
@@ -315,6 +336,8 @@ def _finalize_stale_session(session_id: str) -> None:
         db.commit()
         if ACTIVE_LINKS.get(session.link_id) == session.id:
             ACTIVE_LINKS.pop(session.link_id, None)
+        if ACTIVE_LINKS.get(session.link_id) is None:
+            ACTIVE_STATES.pop(session.link_id, None)
         log_event("session.stale_finalized", session_id=session.id, provider=session.provider, status=status)
         if status == "completed":
             schedule_verification(db, session_id)
@@ -332,6 +355,8 @@ async def _finalize_state(state: CallState, status: str, error: str | None = Non
     ACTIVE_SESSIONS.discard(state.session_id)
     if ACTIVE_LINKS.get(state.link_id) == state.session_id:
         ACTIVE_LINKS.pop(state.link_id, None)
+    if ACTIVE_STATES.get(state.link_id) is state:
+        ACTIVE_STATES.pop(state.link_id, None)
     _persist_user_audio(state)
     _close_pause_interval(state)
     with SessionLocal() as db:
@@ -371,7 +396,29 @@ async def _finalize_state(state: CallState, status: str, error: str | None = Non
                 schedule_verification(db, session.id)
 
 
-def _build_session_config(db, link: Link) -> SessionConfig:
+def _history_turns(db, session_id: str) -> list[dict]:
+    turns = (
+        db.query(Turn)
+        .filter(Turn.session_id == session_id)
+        .order_by(Turn.seq.asc())
+        .all()
+    )
+    return [
+        {"seq": turn.seq, "role": turn.role, "text": turn.text}
+        for turn in turns
+        if (turn.text or "").strip()
+    ]
+
+
+def _history_text(turns: list[dict]) -> str:
+    lines = []
+    for turn in turns[-60:]:
+        speaker = "Студент" if turn.get("role") == "student" else "Экзаменатор"
+        lines.append(f"{speaker}: {turn.get('text') or ''}")
+    return "\n".join(lines)[-20000:]
+
+
+def _build_session_config(db, link: Link, history: list[dict] | None = None) -> SessionConfig:
     snapshot = link.config_snapshot or {}
     dialog = snapshot.get("dialog_config") or {}
     files = (
@@ -385,12 +432,21 @@ def _build_session_config(db, link: Link) -> SessionConfig:
         text = (f.extracted_text or "")[:20000]
         parts.append(f"### {f.name}\n{text}")
     file_context = "\n\n".join(parts)[:80000]
+    role_prompt = dialog.get("role_prompt", "")
+    history_text = _history_text(history or [])
+    if history_text:
+        role_prompt = (
+            role_prompt
+            + "\n\nДиалог уже начат. Продолжи его с этого места, не повторяй уже заданные вопросы.\n"
+            + "История состоявшегося диалога:\n"
+            + history_text
+        )
     return SessionConfig(
         provider=dialog.get("provider", ""),
         model_id=dialog.get("model_id"),
         voice=dialog.get("voice", ""),
         language=dialog.get("language", "ru-RU"),
-        role_prompt=dialog.get("role_prompt", ""),
+        role_prompt=role_prompt,
         question_bank=dialog.get("question_bank", []) or [],
         probing_instructions=dialog.get("probing_instructions", ""),
         turn_detection=dialog.get("turn_detection", {}) or {},
@@ -585,11 +641,14 @@ async def student_call_ws(websocket: WebSocket, token: str):
             await websocket.close(code=4409)
             return
         if link.id in ACTIVE_LINKS:
-            await websocket.send_json(
-                {"type": "error", "code": "already_active", "message": "Call is already active"}
-            )
-            await websocket.close(code=4009)
-            return
+            old_state = ACTIVE_STATES.get(link.id)
+            if old_state is None or old_state.replaced or old_state.finalized:
+                await websocket.send_json(
+                    {"type": "error", "code": "already_active", "message": "Call is already active"}
+                )
+                await websocket.close(code=4009)
+                return
+            await _takeover_active_connection(old_state, link.id)
 
         existing = (
             db.query(Session)
@@ -597,8 +656,8 @@ async def student_call_ws(websocket: WebSocket, token: str):
             .order_by(Session.created_at.desc())
             .first()
         )
-
-        config = _build_session_config(db, link)
+        history = _history_turns(db, existing.id) if existing is not None else []
+        config = _build_session_config(db, link, history)
         if existing is None:
             if link.status != "opened":
                 await websocket.close(code=4409)
@@ -651,8 +710,13 @@ async def student_call_ws(websocket: WebSocket, token: str):
             )
         ACTIVE_SESSIONS.add(session.id)
         ACTIVE_LINKS[link.id] = session.id
+        ACTIVE_STATES[link.id] = state
 
-        await websocket.send_json({"type": "session_created", "session_id": session.id})
+        await websocket.send_json(
+            {"type": "session_created", "session_id": session.id, "resumed": existing is not None}
+        )
+        if history:
+            await websocket.send_json({"type": "history", "session_id": session.id, "turns": history})
 
         factory = websocket.app.state.voice_backend_factory
         backend = factory(config)
@@ -759,17 +823,25 @@ async def student_call_ws(websocket: WebSocket, token: str):
                 else:
                     await _send(state, {"type": "error", "code": "validation_error", "message": "Unknown message type"})
         except WebSocketDisconnect:
-            if not state.finalized:
+            if not state.finalized and not state.replaced:
                 ACTIVE_SESSIONS.discard(session.id)
                 if ACTIVE_LINKS.get(link.id) == session.id:
                     ACTIVE_LINKS.pop(link.id, None)
+                if ACTIVE_STATES.get(link.id) is state:
+                    ACTIVE_STATES.pop(link.id, None)
                 _persist_user_audio(state)
                 _persist_pause_metrics(state)
-                asyncio.create_task(_grace_finalize(session.id, state.grace_seconds))
+                # Сеть/страница могут пропасть: не закрываем сессию сразу,
+                # оставляем её доступной для продолжения до конца лимита времени.
+                remaining = max(0.0, config.max_duration_s - elapsed)
+                asyncio.create_task(_grace_finalize(session.id, remaining + state.grace_seconds))
         finally:
-            ACTIVE_SESSIONS.discard(session.id)
-            if ACTIVE_LINKS.get(link.id) == session.id:
-                ACTIVE_LINKS.pop(link.id, None)
+            if not state.replaced:
+                ACTIVE_SESSIONS.discard(session.id)
+                if ACTIVE_LINKS.get(link.id) == session.id:
+                    ACTIVE_LINKS.pop(link.id, None)
+                if ACTIVE_STATES.get(link.id) is state:
+                    ACTIVE_STATES.pop(link.id, None)
             duration_task.cancel()
             try:
                 await duration_task

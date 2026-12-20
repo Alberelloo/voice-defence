@@ -79,6 +79,9 @@ def costs(
             "dialog_model_name": str((pipeline.dialog_config or {}).get("name") or ""),
             "verifier_model_name": str((pipeline.verifier_config or {}).get("name") or ""),
             "duration_total_s": 0.0,
+            "session_statuses": {},
+            "link_statuses": {},
+            "links_count": 0,
             "items": [],
         }
     total_cost = 0.0
@@ -101,6 +104,9 @@ def costs(
                     "dialog_model_name": "",
                     "verifier_model_name": "",
                     "duration_total_s": 0.0,
+                    "session_statuses": {},
+                    "link_statuses": {},
+                    "links_count": 0,
                     "items": [],
                 },
             )
@@ -114,6 +120,7 @@ def costs(
         group["dialog_cost_total"] = round(group["dialog_cost_total"] + breakdown["dialog_cost"], 6)
         group["verifier_cost_total"] = round(group["verifier_cost_total"] + breakdown["verifier_cost"], 6)
         group["duration_total_s"] = round(group["duration_total_s"] + duration, 3)
+        group["session_statuses"][session.status] = group["session_statuses"].get(session.status, 0) + 1
         group["items"].append(
             {
                 "session_id": session.id,
@@ -131,6 +138,12 @@ def costs(
             }
         )
         total_cost += breakdown["total_cost"]
+    for link in links.values():
+        group = groups.get(str(link.pipeline_id))
+        if group is None:
+            continue
+        group["links_count"] += 1
+        group["link_statuses"][link.status] = group["link_statuses"].get(link.status, 0) + 1
     result = []
     for group in groups.values():
         group["cost_total"] = round(group["cost_total"], 6)

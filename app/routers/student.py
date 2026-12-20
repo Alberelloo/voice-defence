@@ -14,7 +14,7 @@ from sqlalchemy.orm import Session as OrmSession
 
 from app.deps import get_db
 from app.errors import ApiError
-from app.models import Link, Pipeline, SubmissionFile
+from app.models import Link, Pipeline, Session, SubmissionFile, Turn
 from app.student_texts import merge_student_texts
 
 router = APIRouter(prefix="/api/v1/student", tags=["student"])
@@ -65,7 +65,33 @@ def _pipeline_public(pipeline: Pipeline, link: Link) -> dict:
     }
 
 
-def _page_payload(link: Link, pipeline: Pipeline) -> dict:
+def _session_public(db: OrmSession, link: Link) -> dict | None:
+    session = (
+        db.query(Session)
+        .filter(Session.link_id == link.id, Session.status == "in_progress")
+        .order_by(Session.created_at.desc())
+        .first()
+    )
+    if session is None:
+        return None
+    turns = (
+        db.query(Turn)
+        .filter(Turn.session_id == session.id)
+        .order_by(Turn.seq.asc())
+        .all()
+    )
+    return {
+        "id": session.id,
+        "status": session.status,
+        "turns": [
+            {"seq": turn.seq, "role": turn.role, "text": turn.text}
+            for turn in turns
+            if (turn.text or "").strip()
+        ],
+    }
+
+
+def _page_payload(link: Link, pipeline: Pipeline, session: dict | None) -> dict:
     return {
         "link": {
             "status": link.status,
@@ -76,6 +102,7 @@ def _page_payload(link: Link, pipeline: Pipeline) -> dict:
         "consent_required": True,
         "consent_accepted": link.consent_accepted_at is not None,
         "callable": link.status in ("opened", "in_progress"),
+        "session": session,
     }
 
 
@@ -89,7 +116,7 @@ def get_student_page(token: str, db: OrmSession = Depends(get_db)):
         db.commit()
         db.refresh(link)
 
-    return _page_payload(link, pipeline)
+    return _page_payload(link, pipeline, _session_public(db, link))
 
 
 @router.post("/{token}/consent")

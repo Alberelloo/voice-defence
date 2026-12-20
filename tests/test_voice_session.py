@@ -264,14 +264,38 @@ def test_reconnect_resumes_same_session():
         resumed = ws.receive_json()
         assert resumed["type"] == "session_created"
         assert resumed["session_id"] == session_id
+        history = ws.receive_json()
+        assert history["type"] == "history"
+        assert history["session_id"] == session_id
+        assert any(turn["text"] == "первая" for turn in history["turns"])
         assert ws.receive_json()["type"] == "ready"
         ws.send_json({"type": "finish"})
         assert ws.receive_json()["type"] == "finished"
+
+    assert "первая" in env.created[1].connected_config.role_prompt
 
     with SessionLocal() as db:
         assert db.get(Session, session_id).status == "completed"
         count = db.query(Turn).filter(Turn.session_id == session_id, Turn.role == "student").count()
         assert count >= 1
+        total = db.query(Session).filter(Session.link_id == env.link_id).count()
+        assert total == 1
+
+
+def test_student_page_returns_in_progress_history():
+    env = _make_env([Event(type="ready")])
+    with env.client.websocket_connect(f"/ws/student/{env.token}/call") as ws:
+        ws.send_json({"type": "start"})
+        session_id = ws.receive_json()["session_id"]
+        assert ws.receive_json()["type"] == "ready"
+        ws.send_json({"type": "text", "text": "первая"})
+        time.sleep(0.05)
+
+    page = env.client.get(f"/api/v1/student/{env.token}").json()
+    assert page["link"]["status"] == "in_progress"
+    assert page["session"]["id"] == session_id
+    assert any(turn["text"] == "первая" for turn in page["session"]["turns"])
+    assert page["session"]["turns"][0]["role"] == "student"
 
 
 def test_grace_finalize_with_student_turn_completed():
@@ -334,23 +358,28 @@ def test_max_duration_finishes_completed():
         assert db.get(Session, session_id).status == "completed"
 
 
-def test_second_connection_rejected():
+def test_second_connection_takes_over_same_session():
     env = _make_env([Event(type="ready")])
     url = f"/ws/student/{env.token}/call"
     with env.client.websocket_connect(url) as ws1:
         ws1.send_json({"type": "start"})
-        ws1.receive_json()
+        first = ws1.receive_json()
+        session_id = first["session_id"]
         assert ws1.receive_json()["type"] == "ready"
         with env.client.websocket_connect(url) as ws2:
             ws2.send_json({"type": "start"})
-            msg = ws2.receive_json()
-            assert msg["type"] == "error"
-            assert msg["code"] == "already_active"
-            with pytest.raises(WebSocketDisconnect) as exc_info:
-                ws2.receive_json()
-            assert exc_info.value.code == 4009
-        ws1.send_json({"type": "finish"})
-        assert ws1.receive_json()["type"] == "finished"
+            created = ws2.receive_json()
+            assert created["type"] == "session_created"
+            assert created["session_id"] == session_id
+            assert ws2.receive_json()["type"] == "ready"
+            with pytest.raises(WebSocketDisconnect):
+                ws1.receive_json()
+            ws2.send_json({"type": "finish"})
+            assert ws2.receive_json()["type"] == "finished"
+
+    with SessionLocal() as db:
+        assert db.get(Session, session_id).status == "completed"
+        assert db.query(Session).filter(Session.link_id == env.link_id).count() == 1
 
 
 def test_provider_error_retried_once():

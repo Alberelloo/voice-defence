@@ -45,35 +45,32 @@
         <h1 id="page-title">Обзор</h1>
         <p id="page-subtitle" class="muted"></p>
       </div>
-      <button id="refresh-btn" class="secondary">Обновить</button>
+      <div class="topbar-actions">
+        <button id="open-audit-btn" class="ghost">Журнал действий</button>
+        <button id="refresh-btn" class="secondary">Обновить</button>
+      </div>
     </header>
 
     <div id="error-banner" class="error-banner hidden" role="alert"></div>
 
     <section id="view-overview" class="view active">
       <div id="overview-stats" class="stats-grid"></div>
-      <div class="grid-2">
-        <div class="card">
-          <div class="card-head">
-            <div><h2>Стоимость по пайплайнам</h2><p class="muted small">Суммарно по всем сессиям</p></div>
-          </div>
-          <div id="overview-costs"></div>
+      <div class="card overview-pipelines-card">
+        <div class="card-head">
+          <div><h2>Активные пайплайны</h2><p class="muted small">Стоимость, сессии, ссылки и статусы</p></div>
         </div>
-        <div class="card">
-          <div class="card-head">
-            <div><h2>Черновики на проверке</h2><p class="muted small">Оценки, ожидающие финализации</p></div>
-          </div>
-          <div id="overview-drafts"></div>
-        </div>
+        <div id="overview-active-pipelines"></div>
       </div>
       <div class="grid-2">
         <div class="card">
-          <div class="card-head"><h2>Последние сессии</h2><button class="ghost small-btn" data-go="sessions">Все сессии →</button></div>
-          <div id="overview-sessions"></div>
+          <div class="card-head">
+            <div><h2>Задачи на проверку</h2><p class="muted small">Черновики к финализации и сессии без проверки</p></div>
+          </div>
+          <div id="overview-tasks"></div>
         </div>
         <div class="card">
-          <div class="card-head"><h2>Последние действия</h2><button id="open-audit-btn" class="ghost small-btn">Весь журнал</button></div>
-          <div id="overview-audit"></div>
+          <div class="card-head"><h2>Последние сессии</h2><button class="ghost small-btn" data-go="sessions">Все сессии →</button></div>
+          <div id="overview-sessions"></div>
         </div>
       </div>
     </section>
