@@ -1,0 +1,50 @@
+<!doctype html>
+<html lang="ru">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Голосовая защита — Voice Defence</title>
+  <link rel="stylesheet" href="/static/style.css">
+</head>
+<body>
+<main class="container">
+  <header>
+    <h1>Голосовая защита</h1>
+    <div id="status" class="status">Загрузка…</div>
+  </header>
+
+  <div id="error" class="error hidden"></div>
+
+  <section id="consent-section" class="card">
+    <h2>Согласие</h2>
+    <pre id="consent-text"></pre>
+    <label><input type="checkbox" id="consent-checkbox"> Я ознакомлен(а) и согласен(на) на запись и обработку</label>
+    <button id="consent-btn">Принять участие</button>
+  </section>
+
+  <section id="files-section" class="card">
+    <h2>Материалы сдачи</h2>
+    <p class="hint">Допустимые типы: <span id="allowed-types"></span>. Лимит: <span id="file-limits"></span></p>
+    <input type="file" id="file-input" multiple>
+    <div id="upload-status" class="hint"></div>
+    <ul id="file-list"></ul>
+  </section>
+
+  <section id="call-section" class="card">
+    <h2>Голосовой диалог</h2>
+    <p class="hint">Лучше использовать наушники. Разрешите доступ к микрофону.</p>
+    <div class="row">
+      <button id="start-btn">Начать разговор</button>
+      <button id="interrupt-btn" class="secondary" disabled>Перебить</button>
+      <button id="finish-btn" class="danger" disabled>Завершить</button>
+    </div>
+    <div id="transcript" class="transcript"></div>
+    <div class="row">
+      <input type="text" id="text-input" placeholder="Ваш ответ текстом">
+      <button id="send-text-btn" class="secondary">Отправить</button>
+    </div>
+  </section>
+</main>
+<script src="/static/student.js"></script>
+</body>
+</html>

@@ -3,6 +3,7 @@ from __future__ import annotations
 from fastapi import FastAPI
 from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse
+from fastapi.staticfiles import StaticFiles
 from sqlalchemy import text
 
 from app.config import Settings, get_settings
@@ -20,9 +21,11 @@ from app.routers import (
     admin_pipelines,
     admin_sessions,
     admin_verifier_models,
+    pages,
     student,
     student_ws,
 )
+from app.routers.pages import STATIC_DIR
 from app.voice.qwen import QwenOmniBackend
 from app.voice.yandex import YandexRealtimeBackend
 from app.security import seed_admin
@@ -96,6 +99,8 @@ def create_app(
     app.include_router(admin_sessions.router)
     app.include_router(admin_export.router)
     app.include_router(admin_metrics.router)
+    app.include_router(pages.router)
+    app.mount("/static", StaticFiles(directory=str(STATIC_DIR)), name="static")
 
     @app.get("/healthz")
     def healthz():

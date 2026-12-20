@@ -73,7 +73,7 @@ def _page_payload(link: Link, pipeline: Pipeline) -> dict:
         "student_label": link.student_label,
         "consent_required": True,
         "consent_accepted": link.consent_accepted_at is not None,
-        "callable": link.status == "opened",
+        "callable": link.status in ("opened", "in_progress"),
     }
 
 
