@@ -461,13 +461,7 @@ async def student_call_ws(websocket: WebSocket, token: str):
             if link.status != "opened":
                 await websocket.close(code=4409)
                 return
-            if config.provider == "qwen_omni_realtime":
-                await websocket.send_json(
-                    {"type": "error", "code": "not_implemented", "message": "Qwen provider is not implemented"}
-                )
-                await websocket.close(code=4001)
-                return
-            if config.provider != "yandex_realtime":
+            if config.provider not in ("yandex_realtime", "qwen_omni_realtime"):
                 await websocket.send_json(
                     {"type": "error", "code": "provider_unavailable", "message": "Unsupported provider"}
                 )
@@ -518,9 +512,23 @@ async def student_call_ws(websocket: WebSocket, token: str):
         backend = factory(config)
         try:
             await backend.connect(config)
+        except ValueError as exc:
+            code = "validation_error" if "validation_error" in str(exc) else "provider_error"
+            await _send(state, {"type": "error", "code": code, "message": str(exc)})
+            await _finalize_state(state, "failed", error=code)
+            try:
+                await backend.close()
+            except Exception:
+                pass
+            await websocket.close(code=4001)
+            return
         except Exception:
             await _send(state, {"type": "error", "code": "provider_error", "message": "Provider connection failed"})
             await _finalize_state(state, "failed", error="provider_error")
+            try:
+                await backend.close()
+            except Exception:
+                pass
             await websocket.close(code=4001)
             return
 

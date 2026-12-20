@@ -274,13 +274,15 @@ def test_grace_finalize_without_turns_failed():
         assert session.error == "client_disconnected"
 
 
-def test_qwen_provider_not_implemented_closes_4001():
-    env = _make_env([], dialog_provider="qwen_omni_realtime")
+def test_qwen_provider_starts_session():
+    env = _make_env([Event(type="ready")], dialog_provider="qwen_omni_realtime")
     with env.client.websocket_connect(f"/ws/student/{env.token}/call") as ws:
         ws.send_json({"type": "start"})
-        msg = ws.receive_json()
-        assert msg["type"] == "error"
-        assert msg["code"] == "not_implemented"
+        created = ws.receive_json()
+        assert created["type"] == "session_created"
+        assert ws.receive_json()["type"] == "ready"
+        ws.send_json({"type": "finish"})
+        assert ws.receive_json()["type"] == "finished"
 
 
 def test_completed_link_does_not_start():

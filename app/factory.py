@@ -23,6 +23,7 @@ from app.routers import (
     student,
     student_ws,
 )
+from app.voice.qwen import QwenOmniBackend
 from app.voice.yandex import YandexRealtimeBackend
 from app.security import seed_admin
 
@@ -63,6 +64,11 @@ def create_app(
     app.state.grace_seconds = grace_seconds
     if voice_backend_factory is None:
         def voice_backend_factory(config):  # noqa: ANN001
+            if config.provider == "qwen_omni_realtime":
+                return QwenOmniBackend(
+                    url=settings.qwen_realtime_url,
+                    api_key=settings.qwen_api_key,
+                )
             return YandexRealtimeBackend(
                 url=settings.yandex_realtime_url,
                 api_key=settings.yandex_api_key,
