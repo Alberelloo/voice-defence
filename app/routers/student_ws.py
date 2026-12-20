@@ -24,6 +24,7 @@ from app.voice.base import Event, SessionConfig
 router = APIRouter()
 
 ACTIVE_SESSIONS: set[str] = set()
+ACTIVE_LINKS: set[str] = set()
 
 
 def _now() -> datetime:
@@ -45,6 +46,8 @@ class CallState:
     current_agent_sample_rate: int = 24000
     finalized: bool = False
     stopped: bool = False
+    retry_used: bool = False
+    backend: Any = None
     grace_seconds: float = 60.0
     websocket: Any = None
     settings: Any = None
@@ -239,6 +242,7 @@ def _finalize_stale_session(session_id: str) -> None:
             elif link.status == "in_progress":
                 link.status = "opened"
         db.commit()
+        ACTIVE_LINKS.discard(session.link_id)
         log_event("session.stale_finalized", session_id=session.id, provider=session.provider, status=status)
         if status == "completed":
             schedule_verification(db, session_id)
@@ -254,6 +258,7 @@ async def _finalize_state(state: CallState, status: str, error: str | None = Non
         return
     state.finalized = True
     ACTIVE_SESSIONS.discard(state.session_id)
+    ACTIVE_LINKS.discard(state.link_id)
     _persist_user_audio(state)
     with SessionLocal() as db:
         session = db.get(Session, state.session_id)
@@ -380,7 +385,12 @@ async def _handle_backend_event(event: Event, state: CallState) -> None:
             },
         )
     elif event.type == "error":
-        log_event("provider.error", session_id=state.session_id, code=event.code or "provider_error")
+        log_event(
+            "provider.error",
+            session_id=state.session_id,
+            code=event.code or "provider_error",
+            error=event.message or "",
+        )
         await _send(state, {"type": "error", "code": event.code or "provider_error", "message": event.message or ""})
         await _finalize_state(state, "failed", error="provider_error")
         await state.websocket.close(code=4001)
@@ -392,20 +402,59 @@ async def _handle_backend_event(event: Event, state: CallState) -> None:
         state.stopped = True
 
 
-async def _consume_backend_events(backend, state: CallState) -> None:
+async def _duration_watchdog(state: CallState, seconds: float) -> None:
+    await asyncio.sleep(max(0.0, seconds))
+    if state.finalized or state.stopped:
+        return
+    await _finalize_state(state, "completed")
+    await _send(state, {"type": "finished", "session_id": state.session_id})
+    state.stopped = True
     try:
-        async for event in backend.events():
-            await _handle_backend_event(event, state)
-            if state.stopped:
-                break
-    except asyncio.CancelledError:
-        raise
+        await state.websocket.close(code=1000)
     except Exception:
-        if not state.finalized:
-            await _send(state, {"type": "error", "code": "provider_error", "message": "provider error"})
-            await _finalize_state(state, "failed", error="provider_error")
-            await state.websocket.close(code=4001)
-            state.stopped = True
+        pass
+
+
+async def _consume_backend_events(backend, state: CallState, factory, config) -> None:
+    current = backend
+    while True:
+        try:
+            async for event in current.events():
+                if state.finalized or state.stopped:
+                    return
+                if event.type == "error" and not state.retry_used:
+                    state.retry_used = True
+                    log_event(
+                        "provider.retry",
+                        session_id=state.session_id,
+                        code=event.code or "provider_error",
+                        error=event.message or "",
+                    )
+                    try:
+                        await current.close()
+                    except Exception:
+                        pass
+                    current = factory(config)
+                    state.backend = current
+                    await current.connect(config)
+                    break
+                await _handle_backend_event(event, state)
+                if state.stopped:
+                    return
+            else:
+                return
+        except asyncio.CancelledError:
+            raise
+        except Exception:
+            if not state.finalized:
+                await _send(state, {"type": "error", "code": "provider_error", "message": "provider error"})
+                await _finalize_state(state, "failed", error="provider_error")
+                try:
+                    await state.websocket.close(code=4001)
+                except Exception:
+                    pass
+                state.stopped = True
+            return
 
 
 @router.websocket("/ws/student/{token}/call")
@@ -447,6 +496,12 @@ async def student_call_ws(websocket: WebSocket, token: str):
         link = resolve_link(db, token)
         if link.status in ("completed", "revoked", "expired"):
             await websocket.close(code=4409)
+            return
+        if link.id in ACTIVE_LINKS:
+            await websocket.send_json(
+                {"type": "error", "code": "already_active", "message": "Call is already active"}
+            )
+            await websocket.close(code=4009)
             return
 
         existing = (
@@ -505,34 +560,51 @@ async def student_call_ws(websocket: WebSocket, token: str):
                 .count()
             )
         ACTIVE_SESSIONS.add(session.id)
+        ACTIVE_LINKS.add(link.id)
 
         await websocket.send_json({"type": "session_created", "session_id": session.id})
 
         factory = websocket.app.state.voice_backend_factory
         backend = factory(config)
-        try:
-            await backend.connect(config)
-        except ValueError as exc:
-            code = "validation_error" if "validation_error" in str(exc) else "provider_error"
-            await _send(state, {"type": "error", "code": code, "message": str(exc)})
-            await _finalize_state(state, "failed", error=code)
+        state.backend = backend
+        connected = False
+        fail_code = "provider_error"
+        fail_message = "Provider connection failed"
+        for attempt in range(2):
             try:
-                await backend.close()
+                await backend.connect(config)
+                connected = True
+                break
+            except ValueError as exc:
+                fail_code = "validation_error" if "validation_error" in str(exc) else "provider_error"
+                fail_message = str(exc)
+                break
             except Exception:
-                pass
-            await websocket.close(code=4001)
-            return
-        except Exception:
-            await _send(state, {"type": "error", "code": "provider_error", "message": "Provider connection failed"})
-            await _finalize_state(state, "failed", error="provider_error")
+                if attempt == 0:
+                    try:
+                        await backend.close()
+                    except Exception:
+                        pass
+                    backend = factory(config)
+                    state.backend = backend
+                    continue
+        if not connected:
+            await _send(state, {"type": "error", "code": fail_code, "message": fail_message})
+            await _finalize_state(state, "failed", error=fail_code)
             try:
-                await backend.close()
+                await state.backend.close()
             except Exception:
                 pass
             await websocket.close(code=4001)
             return
 
-        event_task = asyncio.create_task(_consume_backend_events(backend, state))
+        event_task = asyncio.create_task(_consume_backend_events(backend, state, factory, config))
+        elapsed = 0.0
+        if session.started_at is not None:
+            elapsed = max(0.0, (_now() - session.started_at).total_seconds())
+        duration_task = asyncio.create_task(
+            _duration_watchdog(state, max(0.0, config.max_duration_s - elapsed))
+        )
         try:
             while True:
                 message = await websocket.receive_json()
@@ -550,7 +622,7 @@ async def student_call_ws(websocket: WebSocket, token: str):
                         continue
                     if chunk:
                         state.user_pcm.extend(chunk)
-                        await backend.send_audio(chunk)
+                        await state.backend.send_audio(chunk)
                 elif mtype == "text":
                     text = message.get("text") or ""
                     if not text:
@@ -562,9 +634,9 @@ async def student_call_ws(websocket: WebSocket, token: str):
                         await websocket.close(code=4002)
                         state.stopped = True
                         break
-                    await backend.send_text(text)
+                    await state.backend.send_text(text)
                 elif mtype == "interrupt":
-                    await backend.interrupt()
+                    await state.backend.interrupt()
                     _mark_barge_in(state)
                 elif mtype == "finish":
                     await _finalize_state(state, "completed")
@@ -576,19 +648,27 @@ async def student_call_ws(websocket: WebSocket, token: str):
         except WebSocketDisconnect:
             if not state.finalized:
                 ACTIVE_SESSIONS.discard(session.id)
+                ACTIVE_LINKS.discard(link.id)
                 _persist_user_audio(state)
                 asyncio.create_task(_grace_finalize(session.id, state.grace_seconds))
         finally:
             ACTIVE_SESSIONS.discard(session.id)
+            ACTIVE_LINKS.discard(link.id)
+            duration_task.cancel()
+            try:
+                await duration_task
+            except (asyncio.CancelledError, Exception):
+                pass
             event_task.cancel()
             try:
                 await event_task
             except (asyncio.CancelledError, Exception):
                 pass
-            try:
-                await backend.close()
-            except Exception:
-                pass
+            if state.backend is not None:
+                try:
+                    await state.backend.close()
+                except Exception:
+                    pass
     except WebSocketDisconnect:
         pass
     finally:

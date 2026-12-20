@@ -47,12 +47,22 @@ class FakeBackend:
             yield event
 
 
-def _make_env(events=None, grace_seconds=60.0, dialog_provider="yandex_realtime", dialog_max_turns=10):
+def _make_env(
+    events=None,
+    grace_seconds=60.0,
+    dialog_provider="yandex_realtime",
+    dialog_max_turns=10,
+    dialog_max_duration_s=600,
+    events_per_backend=None,
+):
     store = InMemoryObjectStore()
     created = []
 
     def factory(config):
-        backend = FakeBackend(config, events)
+        ev = events
+        if events_per_backend is not None and len(created) < len(events_per_backend):
+            ev = events_per_backend[len(created)]
+        backend = FakeBackend(config, ev)
         created.append(backend)
         return backend
 
@@ -69,6 +79,7 @@ def _make_env(events=None, grace_seconds=60.0, dialog_provider="yandex_realtime"
         headers,
         dialog_provider=dialog_provider,
         dialog_max_turns=dialog_max_turns,
+        dialog_max_duration_s=dialog_max_duration_s,
     )
     token, link_id = generate_link(client, headers, pipeline["id"])
     client.post(f"/api/v1/student/{token}/consent")
@@ -283,6 +294,54 @@ def test_qwen_provider_starts_session():
         assert ws.receive_json()["type"] == "ready"
         ws.send_json({"type": "finish"})
         assert ws.receive_json()["type"] == "finished"
+
+
+def test_max_duration_finishes_completed():
+    env = _make_env([Event(type="ready")], dialog_max_duration_s=1)
+    with env.client.websocket_connect(f"/ws/student/{env.token}/call") as ws:
+        ws.send_json({"type": "start"})
+        session_id = ws.receive_json()["session_id"]
+        assert ws.receive_json()["type"] == "ready"
+        msg = ws.receive_json()
+        assert msg["type"] == "finished"
+    with SessionLocal() as db:
+        assert db.get(Session, session_id).status == "completed"
+
+
+def test_second_connection_rejected():
+    env = _make_env([Event(type="ready")])
+    url = f"/ws/student/{env.token}/call"
+    with env.client.websocket_connect(url) as ws1:
+        ws1.send_json({"type": "start"})
+        ws1.receive_json()
+        assert ws1.receive_json()["type"] == "ready"
+        with env.client.websocket_connect(url) as ws2:
+            ws2.send_json({"type": "start"})
+            msg = ws2.receive_json()
+            assert msg["type"] == "error"
+            assert msg["code"] == "already_active"
+            with pytest.raises(WebSocketDisconnect) as exc_info:
+                ws2.receive_json()
+            assert exc_info.value.code == 4009
+        ws1.send_json({"type": "finish"})
+        assert ws1.receive_json()["type"] == "finished"
+
+
+def test_provider_error_retried_once():
+    env = _make_env(
+        events_per_backend=[
+            [Event(type="ready"), Event(type="error", code="provider_error", message="boom")],
+            [Event(type="ready")],
+        ]
+    )
+    with env.client.websocket_connect(f"/ws/student/{env.token}/call") as ws:
+        ws.send_json({"type": "start"})
+        ws.receive_json()
+        assert ws.receive_json()["type"] == "ready"
+        assert ws.receive_json()["type"] == "ready"
+        ws.send_json({"type": "finish"})
+        assert ws.receive_json()["type"] == "finished"
+    assert len(env.created) == 2
 
 
 def test_completed_link_does_not_start():

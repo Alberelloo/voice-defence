@@ -11,6 +11,7 @@ from app.cost import parse_cost_rates
 from app.db import SessionLocal, check_db, engine
 from app.errors import ApiError, api_error_handler
 from app.object_store import MinioObjectStore, ObjectStore
+from app.rate_limit import SlidingWindowLimiter
 from app.routers import (
     admin_audit,
     admin_auth,
@@ -80,6 +81,31 @@ def create_app(
     app.state.voice_backend_factory = voice_backend_factory
 
     app.add_exception_handler(ApiError, api_error_handler)
+
+    student_limiter = SlidingWindowLimiter(settings.student_rate_limit_per_min, 60.0)
+    login_limiter = SlidingWindowLimiter(settings.admin_login_rate_limit_per_5min, 300.0)
+
+    @app.middleware("http")
+    async def rate_limit_middleware(request, call_next):  # noqa: ANN001
+        if settings.rate_limit_enabled:
+            ip = request.client.host if request.client else "unknown"
+            path = request.url.path
+            limiter = None
+            if path.startswith("/api/v1/student/"):
+                limiter = student_limiter
+            elif request.method == "POST" and path == "/api/v1/admin/login":
+                limiter = login_limiter
+            if limiter is not None and not limiter.allow(ip):
+                return JSONResponse(
+                    status_code=429,
+                    content={
+                        "error": {
+                            "code": "rate_limited",
+                            "message": "Too many requests, try again later",
+                        }
+                    },
+                )
+        return await call_next(request)
 
     @app.exception_handler(RequestValidationError)
     async def validation_error_handler(request, exc):  # noqa: ANN001

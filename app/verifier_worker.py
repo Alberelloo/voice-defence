@@ -31,6 +31,7 @@ def _fail(db, job: Job, code: str) -> None:
         session_id=(job.payload or {}).get("session_id"),
         job_id=job.id,
         code=code,
+        error=code,
     )
 
 

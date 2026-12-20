@@ -25,6 +25,9 @@ class Settings(BaseSettings):
     qwen_realtime_url: str = ""
     llm_providers: str = "{}"
     cost_rates: str = "{}"
+    rate_limit_enabled: bool = True
+    student_rate_limit_per_min: int = 10
+    admin_login_rate_limit_per_5min: int = 5
 
 
 @lru_cache

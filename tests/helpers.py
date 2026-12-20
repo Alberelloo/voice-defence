@@ -19,6 +19,7 @@ def setup_pipeline(
     default_duration_s: int = 600,
     dialog_provider: str = "yandex_realtime",
     dialog_max_turns: int = 10,
+    dialog_max_duration_s: int = 600,
 ):
     d = client.post(
         "/api/v1/admin/dialog-models",
@@ -29,7 +30,7 @@ def setup_pipeline(
             "role_prompt": "role",
             "question_bank": [{"id": "q1", "text": "Q"}],
             "max_turns": dialog_max_turns,
-            "max_duration_s": 600,
+            "max_duration_s": dialog_max_duration_s,
         },
         headers=headers,
     ).json()
