@@ -26,6 +26,7 @@ def test_admin_page_served(client):
     assert "admin.css" in r.text
     for nav in ("overview", "pipelines", "models", "links", "sessions"):
         assert f'data-nav="{nav}"' in r.text
+    assert 'id="session-pipeline"' in r.text
 
 
 def test_student_page_served(client):
@@ -36,6 +37,8 @@ def test_student_page_served(client):
     assert "Голосовая защита" in r.text
     assert "Начать голосовую защиту результатов" in r.text
     assert "Завершить и сдать голосовую защиту результатов" in r.text
+    assert "Пауза записи" in r.text
+    assert "Перейти к голосовой защите" in r.text
     assert "interrupt-btn" not in r.text
     assert "Перебить" not in r.text
 

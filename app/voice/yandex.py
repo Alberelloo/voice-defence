@@ -30,6 +30,7 @@ class YandexRealtimeBackend(VoiceBackend):
         self._current_item_id: str | None = None
         self._current_response_id: str | None = None
         self._seen_audio_output = False
+        self._barge_in_sent = False
 
     @staticmethod
     def _build_instructions(config: SessionConfig) -> str:
@@ -110,14 +111,45 @@ class YandexRealtimeBackend(VoiceBackend):
         await self._transport.send_json({"type": "response.create"})
 
     async def interrupt(self) -> None:
-        if not self._ready or self._transport is None:
+        if not self._ready or self._transport is None or not self._agent_speaking:
             return
+        if self._current_item_id:
+            await self._transport.send_json(
+                {
+                    "type": "conversation.item.truncate",
+                    "item_id": self._current_item_id,
+                    "content_index": 0,
+                    "audio_end_ms": 0,
+                }
+            )
+        await self._transport.send_json({"type": "response.cancel"})
+
+    async def pause(self) -> None:
+        """Остановить текущий ответ и отключить VAD, чтобы диалог ждал продолжения."""
+        if not self._connected or self._transport is None:
+            return
+        if self._agent_speaking:
+            await self.interrupt()
         await self._transport.send_json(
             {
-                "type": "conversation.item.truncate",
-                "item_id": self._current_item_id or "",
-                "content_index": 0,
-                "audio_end_ms": 0,
+                "type": "session.update",
+                "session": {"type": "realtime", "audio": {"input": {"turn_detection": None}}},
+            }
+        )
+
+    async def resume(self) -> None:
+        if not self._connected or self._transport is None:
+            return
+        turn_detection = {"type": "server_vad", "silence_duration_ms": 1800}
+        if self._config is not None:
+            turn_detection.update(self._config.turn_detection or {})
+        await self._transport.send_json(
+            {
+                "type": "session.update",
+                "session": {
+                    "type": "realtime",
+                    "audio": {"input": {"turn_detection": turn_detection}},
+                },
             }
         )
 
@@ -195,9 +227,11 @@ class YandexRealtimeBackend(VoiceBackend):
             self._turn_seq += 1
             self._agent_speaking = True
             self._seen_audio_output = False
+            self._barge_in_sent = False
             return [Event(type="agent_turn_start", seq=self._turn_seq)]
         if event_type == "response.done":
             self._agent_speaking = False
+            self._barge_in_sent = False
             events = [Event(type="agent_turn_end", seq=self._turn_seq)]
             usage_event = self._usage_event((raw.get("response") or {}).get("usage"))
             if usage_event is not None:
@@ -216,9 +250,10 @@ class YandexRealtimeBackend(VoiceBackend):
                 args = {}
             return [Event(type="tool_call", name=raw.get("name"), args=args)]
         if event_type == "input_audio_buffer.speech_started":
+            events = [Event(type="user_speech_started")]
             if self._agent_speaking:
-                return [Event(type="interrupted")]
-            return []
+                events.append(Event(type="interrupted"))
+            return events
         if event_type == "usage":
             usage_event = self._usage_event(raw.get("usage") or raw)
             return [usage_event] if usage_event else []
@@ -242,6 +277,16 @@ class YandexRealtimeBackend(VoiceBackend):
                 return
             if raw is None:
                 return
+            if (
+                raw.get("type") == "input_audio_buffer.speech_started"
+                and self._agent_speaking
+                and not self._barge_in_sent
+            ):
+                self._barge_in_sent = True
+                try:
+                    await self.interrupt()
+                except Exception:
+                    pass
             for event in self._normalize(raw):
                 if event.type == "ready":
                     self._ready = True

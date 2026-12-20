@@ -44,6 +44,10 @@ def _transcript_md(session: Session, link: Link | None, turns: list[Turn]) -> st
     for t in turns:
         speaker = "Студент" if t.role == "student" else "Агент"
         lines.append(f"## {t.seq}. {speaker}")
+        if t.role == "student" and t.thinking_time_s is not None:
+            lines.append(f"Пауза перед ответом: {t.thinking_time_s:.1f} с")
+        if t.role == "student":
+            lines.append(f"Длительность ответа: {max(0.0, (t.ts_end or 0) - (t.ts_start or 0)):.1f} с")
         lines.append("")
         lines.append(t.text or "")
         lines.append("")
@@ -82,6 +86,7 @@ def export_session(
             "text": t.text,
             "ts_start": t.ts_start,
             "ts_end": t.ts_end,
+            "thinking_time_s": t.thinking_time_s,
             "audio_duration_s": t.audio_duration_s,
             "barge_in": t.barge_in,
         }
@@ -131,6 +136,8 @@ def export_session(
                 "voice": session.voice,
                 "language": session.language,
                 "usage_cost": session.usage_cost,
+                "pause_total_s": session.pause_total_s,
+                "pause_count": session.pause_count,
                 "error": session.error,
                 "started_at": _iso(session.started_at),
                 "ended_at": _iso(session.ended_at),

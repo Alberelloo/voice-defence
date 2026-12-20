@@ -212,6 +212,7 @@
       auditItems = a.items || [];
       metrics = m || {};
       llmProviders = llm.providers || [];
+      fillSessionPipelineFilter();
       if (currentView === 'sessions') {
         await loadSessionsFiltered();
       } else {
@@ -829,12 +830,21 @@
       </article>`;
     }).join('');
   }
+  function fillSessionPipelineFilter() {
+    const select = $('session-pipeline');
+    if (!select) return;
+    const previous = select.value;
+    select.innerHTML = '<option value="">Все пайплайны</option>' + pipelines.map((p) => `<option value="${esc(p.id)}">${esc(p.name)}</option>`).join('');
+    if (pipelines.some((p) => p.id === previous)) select.value = previous;
+  }
   async function loadSessionsFiltered() {
     const params = new URLSearchParams({ limit: '100' });
     const q = $('session-q').value.trim();
     const status = $('session-status').value;
+    const pipelineId = $('session-pipeline').value;
     if (q) params.set('q', q);
     if (status) params.set('status', status);
+    if (pipelineId) params.set('pipeline_id', pipelineId);
     try {
       const data = await api(`/api/v1/admin/sessions?${params.toString()}`);
       sessionList = data.items || [];
@@ -846,11 +856,23 @@
     const assessment = card.assessment;
     const turns = card.turns || [];
     const transcriptHtml = turns.length
-      ? turns.map((t) => `<div class="turn ${t.role} ${t.barge_in ? 'barge-in' : ''}">
-          <div class="turn-meta"><span>${esc(t.seq)}. ${t.role === 'student' ? 'Студент' : 'Экзаменатор'}</span>${t.barge_in ? '<span class="badge warn">перебито</span>' : ''}</div>
-          <div class="turn-text">${esc(t.text || '')}</div>
-          ${t.agent_audio_storage_key ? `<div class="turn-actions"><button type="button" class="secondary small-btn" data-audio-url="/api/v1/admin/turns/${esc(t.id)}/audio">▶ Аудио реплики</button></div>` : ''}
-        </div>`).join('')
+      ? turns.map((t) => {
+          const isStudent = t.role === 'student';
+          const thinking = isStudent && t.thinking_time_s != null
+            ? `<span>пауза перед ответом: ${Number(t.thinking_time_s).toFixed(1)} с</span>`
+            : '';
+          const answerDuration = isStudent
+            ? `<span>ответ: ${Math.max(0, Number(t.ts_end || 0) - Number(t.ts_start || 0)).toFixed(1)} с</span>`
+            : '';
+          const agentAudio = !isStudent && t.audio_duration_s != null
+            ? `<span>аудио: ${Number(t.audio_duration_s).toFixed(1)} с</span>`
+            : '';
+          return `<div class="turn ${t.role} ${t.barge_in ? 'barge-in' : ''}">
+            <div class="turn-meta"><span>${esc(t.seq)}. ${isStudent ? 'Студент' : 'Экзаменатор'}</span>${t.barge_in ? '<span class="badge warn">перебито</span>' : ''}${thinking}${answerDuration}${agentAudio}</div>
+            <div class="turn-text">${esc(t.text || '')}</div>
+            ${t.agent_audio_storage_key ? `<div class="turn-actions"><button type="button" class="secondary small-btn" data-audio-url="/api/v1/admin/turns/${esc(t.id)}/audio">▶ Аудио реплики</button></div>` : ''}
+          </div>`;
+        }).join('')
       : '<div class="empty-state">В сессии ещё нет реплик.</div>';
     const filesHtml = (card.files || []).length
       ? card.files.map((f) => `<div class="file-line"><span>${esc(f.name)}</span><span class="muted">${esc(f.kind)} · ${esc(formatBytes(f.size_bytes))}</span></div>`).join('')
@@ -929,6 +951,7 @@
           <span>${esc(card.provider || '—')}${card.voice ? ` · ${esc(card.voice)}` : ''}</span>
           <span>Длительность: ${esc(formatDuration(card.duration_s))}</span>
           <span>Стоимость: ${esc(formatMoney((card.usage_cost || {}).cost))}</span>
+          ${(card.pause_count || 0) > 0 ? `<span>Пауз: ${esc(card.pause_count)} · ${esc(formatDuration(card.pause_total_s))}</span>` : ''}
           ${card.error ? `<span>Ошибка: ${esc(card.error)}</span>` : ''}
         </div>
         <div class="row-wrap" style="margin-bottom:10px">
@@ -1080,6 +1103,7 @@
   $('link-generate-btn').addEventListener('click', generateLinks);
   $('link-pipeline').addEventListener('change', () => loadLinksForSelected());
   $('session-search-btn').addEventListener('click', () => loadSessionsFiltered());
+  $('session-pipeline').addEventListener('change', () => loadSessionsFiltered());
 
   modal.addEventListener('click', (event) => {
     if (event.target === modal) closeModal();

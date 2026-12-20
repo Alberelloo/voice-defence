@@ -65,3 +65,10 @@ class VoiceBackend(ABC):
     @abstractmethod
     async def close(self) -> None:
         ...
+
+    async def pause(self) -> None:
+        """Приостановить приём/генерацию (для провайдеров, поддерживающих VAD-паузу)."""
+        return None
+
+    async def resume(self) -> None:
+        return None

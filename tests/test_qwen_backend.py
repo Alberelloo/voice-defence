@@ -114,12 +114,18 @@ def test_events_normalization_and_sample_rate():
 
 def test_interrupt_sends_response_cancel():
     async def run():
-        transport = FakeTransport([{"type": "session.updated"}])
+        transport = FakeTransport(
+            [
+                {"type": "session.updated"},
+                {"type": "response.created", "response": {"id": "r1"}},
+            ]
+        )
         backend = QwenOmniBackend(url="wss://qwen", transport=transport)
         await backend.connect(_config())
         transport.sent.clear()
         agen = backend.events()
         assert (await agen.__anext__()).type == "ready"
+        assert (await agen.__anext__()).type == "agent_turn_start"
         await backend.interrupt()
         assert transport.sent[-1] == {"type": "response.cancel"}
         await agen.aclose()

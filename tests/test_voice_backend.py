@@ -180,9 +180,14 @@ def test_stale_response_events_ignored_after_new_response_created():
     asyncio.run(run())
 
 
-def test_interrupt_before_ready_is_noop_and_after_ready_sends_truncate():
+def test_interrupt_sends_cancel_after_response_created():
     async def run():
-        transport = FakeTransport([{"type": "session.updated"}])
+        transport = FakeTransport(
+            [
+                {"type": "session.updated"},
+                {"type": "response.created", "response": {"id": "r1"}},
+            ]
+        )
         backend = YandexRealtimeBackend(url="wss://test", transport=transport)
         await backend.connect(_config())
         transport.sent.clear()
@@ -191,11 +196,52 @@ def test_interrupt_before_ready_is_noop_and_after_ready_sends_truncate():
         assert transport.sent == []
 
         agen = backend.events()
-        first = await agen.__anext__()
-        assert first.type == "ready"
+        assert (await agen.__anext__()).type == "ready"
+        assert (await agen.__anext__()).type == "agent_turn_start"
         await backend.interrupt()
-        assert transport.sent[-1]["type"] == "conversation.item.truncate"
+        assert transport.sent[-1] == {"type": "response.cancel"}
         await agen.aclose()
+
+    asyncio.run(run())
+
+
+def test_speech_started_barge_in_cancels_agent():
+    async def run():
+        transport = FakeTransport(
+            [
+                {"type": "session.updated"},
+                {"type": "response.created", "response": {"id": "r1"}},
+                {"type": "input_audio_buffer.speech_started"},
+            ]
+        )
+        backend = YandexRealtimeBackend(url="wss://test", transport=transport)
+        await backend.connect(_config())
+        transport.sent.clear()
+        agen = backend.events()
+        assert (await agen.__anext__()).type == "ready"
+        assert (await agen.__anext__()).type == "agent_turn_start"
+        assert (await agen.__anext__()).type == "user_speech_started"
+        assert (await agen.__anext__()).type == "interrupted"
+        assert transport.sent[-1] == {"type": "response.cancel"}
+        await agen.aclose()
+
+    asyncio.run(run())
+
+
+def test_pause_disables_vad_and_resume_restores_it():
+    async def run():
+        transport = FakeTransport([{"type": "session.updated"}])
+        backend = YandexRealtimeBackend(url="wss://test", transport=transport)
+        await backend.connect(_config())
+        transport.sent.clear()
+        await backend.pause()
+        assert transport.sent[-1]["type"] == "session.update"
+        assert transport.sent[-1]["session"]["audio"]["input"]["turn_detection"] is None
+        await backend.resume()
+        turn_detection = transport.sent[-1]["session"]["audio"]["input"]["turn_detection"]
+        assert turn_detection["type"] == "server_vad"
+        assert turn_detection["silence_duration_ms"] == 500
+        assert turn_detection["threshold"] == 0.4
 
     asyncio.run(run())
 

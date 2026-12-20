@@ -73,9 +73,14 @@ class QwenOmniBackend(YandexRealtimeBackend):
                 return
             if raw is None:
                 return
-            if raw.get("type") == "input_audio_buffer.speech_started" and self._agent_speaking:
+            if (
+                raw.get("type") == "input_audio_buffer.speech_started"
+                and self._agent_speaking
+                and not self._barge_in_sent
+            ):
+                self._barge_in_sent = True
                 try:
-                    await self._transport.send_json({"type": "response.cancel"})
+                    await self.interrupt()
                 except Exception:
                     pass
             for event in self._normalize(raw):
@@ -88,6 +93,28 @@ class QwenOmniBackend(YandexRealtimeBackend):
                     return
 
     async def interrupt(self) -> None:
-        if not self._ready or self._transport is None:
+        if not self._ready or self._transport is None or not self._agent_speaking:
             return
         await self._transport.send_json({"type": "response.cancel"})
+
+    async def pause(self) -> None:
+        if not self._connected or self._transport is None:
+            return
+        if self._agent_speaking:
+            await self.interrupt()
+        await self._transport.send_json({"type": "session.update", "session": {"turn_detection": None}})
+
+    async def resume(self) -> None:
+        if not self._connected or self._transport is None:
+            return
+        raw = dict(self._config.turn_detection or {}) if self._config is not None else {}
+        mode = raw.get("type") or "semantic_vad"
+        turn_detection = {
+            "type": mode,
+            "threshold": float(raw.get("threshold", 0.1)),
+            "prefix_padding_ms": int(raw.get("prefix_padding_ms", 500)),
+            "silence_duration_ms": int(raw.get("silence_duration_ms", 900)),
+        }
+        await self._transport.send_json(
+            {"type": "session.update", "session": {"turn_detection": turn_detection}}
+        )

@@ -59,7 +59,7 @@
 - **Названия полей:** snake_case в JSON, совпадают с колонками БД.
 - **`question_bank`:** JSON-массив объектов `{"id": str, "text": str}`. `id` уникален в пределах банка.
 - **`criteria`:** JSON-массив `{"id": str, "label": str, "levels": [{"level": int, "description": str}]}`. `level` — от 0 до max; 0 = «не выполнено».
-- **`turn_detection`:** JSON-объект, провайдер-специфичный. Для Yandex: `{"silence_duration_ms": 800, "threshold": 0.5}` (значения по умолчанию).
+- **`turn_detection`:** JSON-объект, провайдер-специфичный. Для Yandex: `{"type": "server_vad", "silence_duration_ms": 1800, "threshold": 0.5}` (значения по умолчанию).
 
 ### Коды ошибок (фиксированный набор)
 
@@ -215,6 +215,8 @@ class VoiceBackend:
     async def send_text(self, text: str) -> None   # запасной текстовый ввод
     async def events(self) -> AsyncIterator[Event]
     async def interrupt(self) -> None
+    async def pause(self) -> None      # опционально: остановить ответ и отключить VAD
+    async def resume(self) -> None     # опционально: вернуть VAD
     async def close(self) -> None
 ```
 
@@ -227,6 +229,7 @@ class VoiceBackend:
 - `agent_text` `{text, final}`
 - `agent_audio` `{data: bytes}` (чанк)
 - `agent_turn_start` / `agent_turn_end` `{seq}`
+- `user_speech_started` — VAD провайдера зафиксировал начало речи студента
 - `tool_call` `{name, args}` / `tool_output` `{name, result}`
 - `interrupted`
 - `error` `{code, message}`
@@ -243,11 +246,13 @@ class VoiceBackend:
 - `start` — начать/создать сессию.
 - `audio` `{data: "<base64 PCM 16k mono>"}`.
 - `text` `{text}` — запасной текстовый ввод (одна реплика студента).
-- `interrupt` — пользователь перебивает.
+- `interrupt` — пользователь перебивает (резервный ручной сигнал).
+- `pause` — приостановить запись: сервер останавливает текущий ответ и отключает VAD провайдера.
+- `resume` — продолжить запись и вернуть VAD.
 - `finish` — завершить сессию.
 - `ping` — `pong`.
 
-Сервер → клиент: типы из §8 (`session_created`, `ready`, `user_transcript`, `agent_text`, `agent_audio`, `agent_turn_start/end`, `tool_event`, `interrupted`, `error`, `usage`, `finished`) + `pong`.
+Сервер → клиент: типы из §8 (`session_created`, `ready`, `user_transcript`, `user_speech_started`, `agent_text`, `agent_audio`, `agent_turn_start/end`, `tool_event`, `interrupted`, `error`, `usage`, `finished`) + `paused`, `resumed`, `pong`.
 
 Коды закрытия WS: `1000` — норма; `4401` — `unauthorized`/`link_invalid`; `4409` — `link_expired`/`link_revoked`; `4001` — `provider_error`; `4002` — `limit_reached`.
 

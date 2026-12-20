@@ -26,7 +26,13 @@
   const fileInput = $('file-input');
   const uploadProgress = $('upload-progress');
   const fileList = $('file-list');
+  const toVoiceBtn = $('to-voice-btn');
+  const toMaterialsBtn = $('to-materials-btn');
   const startBtn = $('start-btn');
+  const callReady = $('call-ready');
+  const callLive = $('call-live');
+  const readyNote = $('ready-note');
+  const pauseBtn = $('pause-btn');
   const transcript = $('transcript');
   const statusEl = $('status');
   const micHint = $('mic-hint');
@@ -53,6 +59,8 @@
   let pendingStudent = null;
   let pendingAgent = null;
   let currentStep = 1;
+  let paused = false;
+  let pauseBusy = false;
 
   function setStatus(text, tone = '') {
     statusEl.textContent = text;
@@ -115,6 +123,16 @@
     });
     wizardView.classList.remove('hidden');
   }
+  function showCallReady(note = '') {
+    callLive.classList.add('hidden');
+    callReady.classList.remove('hidden');
+    readyNote.textContent = note;
+    window.scrollTo({ top: 0, behavior: 'smooth' });
+  }
+  function showCallLive() {
+    callReady.classList.add('hidden');
+    callLive.classList.remove('hidden');
+  }
 
   function uploadAllowed() {
     return !!(pageData && pageData.consent_accepted && pageData.link &&
@@ -126,13 +144,16 @@
   }
   function updateControls() {
     if (!pageData) return;
+    toVoiceBtn.disabled = !pageData.consent_accepted || finished;
     startBtn.disabled = !canStart() || callActive || finished;
     finishBtn.disabled = !callActive || finishing || finished;
+    pauseBtn.disabled = !callActive || finishing || finished || pauseBusy;
+    pauseBtn.textContent = paused ? 'Продолжить запись' : 'Пауза записи';
     uploadArea.classList.toggle('hidden', !uploadAllowed());
     lockedNote.classList.toggle('hidden', uploadAllowed());
     if (!uploadAllowed() && pageData.link) {
       lockedNote.textContent = pageData.link.status === 'in_progress'
-        ? 'Материалы уже приняты. Нажмите «Начать голосовую защиту результатов», чтобы продолжить.'
+        ? 'Материалы уже приняты. Можно перейти к голосовой защите.'
         : 'Материалы уже приняты.';
     }
   }
@@ -170,11 +191,16 @@
     }
 
     updateControls();
-    if (pageData.consent_accepted) {
+    if (!pageData.consent_accepted) {
+      setStep(1);
+      return;
+    }
+    if (pageData.link.status === 'in_progress') {
+      setStep(3);
+      showCallReady('У вас есть незавершённая попытка. Нажмите «Начать голосовую защиту результатов», чтобы продолжить.');
+    } else {
       setStep(2);
       await refreshFiles();
-    } else {
-      setStep(1);
     }
   }
 
@@ -529,7 +555,10 @@
     ws = new WebSocket(`${proto}://${location.host}/ws/student/${token}/call`);
     callActive = true;
     finishing = false;
+    paused = false;
+    pauseBusy = false;
     finishBtn.disabled = true;
+    pauseBtn.disabled = true;
     retryBox.classList.add('hidden');
     setStatus('Подключение…');
     micHint.textContent = micStream
@@ -551,7 +580,10 @@
       stopPlayback();
       callActive = false;
       finishing = false;
+      paused = false;
+      pauseBusy = false;
       finishBtn.disabled = true;
+      pauseBtn.disabled = true;
       if (wasFinished) return;
       if (event.code === 4401 || event.code === 4409) {
         setStatus('Недоступно', 'error');
@@ -559,6 +591,7 @@
       } else {
         setStatus('Соединение прервано', 'warn');
         retryBox.classList.remove('hidden');
+        updateControls();
       }
     };
   }
@@ -568,11 +601,17 @@
       case 'session_created':
         callActive = true;
         finishBtn.disabled = false;
+        pauseBtn.disabled = false;
         setStatus('Соединение установлено');
         startCapture();
         break;
       case 'ready':
-        setStatus('Можно говорить', 'ok');
+        if (!paused) setStatus('Можно говорить', 'ok');
+        break;
+      case 'user_speech_started':
+        if (paused) break;
+        if (agentIsPlaying() || pendingAgent) bargeInFromUserSpeech();
+        else setStatus('Слушаю вас…');
         break;
       case 'user_transcript':
         if (agentIsPlaying() || pendingAgent) bargeInFromUserSpeech();
@@ -589,11 +628,16 @@
         break;
       case 'agent_turn_start':
         stopPlayback();
+        if (paused) {
+          discardAgent = true;
+          break;
+        }
         discardAgent = false;
         if (pendingAgent) finalizePending('agent', null);
         setStatus('Экзаменатор отвечает…');
         break;
       case 'agent_turn_end':
+        if (paused) break;
         if (pendingAgent) finalizePending('agent', null);
         setStatus('Ваша очередь', 'ok');
         break;
@@ -604,15 +648,18 @@
           markInterrupted(pendingAgent);
           pendingAgent = null;
         }
-        setStatus('Слушаю вас…');
+        if (!paused) setStatus('Слушаю вас…');
         break;
       case 'finished':
         finished = true;
         finishing = false;
         callActive = false;
+        paused = false;
+        pauseBusy = false;
         stopCapture();
         stopPlayback();
         finishBtn.disabled = true;
+        pauseBtn.disabled = true;
         setStatus('Защита завершена', 'ok');
         setTimeout(() => {
           try { if (ws) ws.close(); } catch (_) {}
@@ -637,10 +684,14 @@
     if (callActive || ws) return;
     finished = false;
     finishing = false;
+    paused = false;
+    pauseBusy = false;
     discardAgent = false;
     resetConversation();
     setStep(3);
+    showCallLive();
     finishBtn.disabled = true;
+    pauseBtn.disabled = true;
     setStatus('Подключение…');
     retryBox.classList.add('hidden');
 
@@ -652,6 +703,61 @@
   }
 
   startBtn.addEventListener('click', beginDefense);
+
+  toVoiceBtn.addEventListener('click', () => {
+    clearError();
+    setStep(3);
+    showCallReady(
+      pageData && pageData.link && pageData.link.status === 'in_progress'
+        ? 'У вас есть незавершённая попытка. Нажмите «Начать голосовую защиту результатов», чтобы продолжить.'
+        : '',
+    );
+    updateControls();
+  });
+
+  toMaterialsBtn.addEventListener('click', () => {
+    clearError();
+    setStep(2);
+    updateControls();
+    refreshFiles();
+  });
+
+  async function togglePause() {
+    if (!ws || ws.readyState !== WebSocket.OPEN || !callActive || finishing || finished || pauseBusy) return;
+    pauseBusy = true;
+    updateControls();
+    try {
+      if (!paused) {
+        paused = true;
+        stopCapture();
+        stopPlayback();
+        discardAgent = true;
+        if (pendingAgent) {
+          markInterrupted(pendingAgent);
+          pendingAgent = null;
+        }
+        ws.send(JSON.stringify({ type: 'pause' }));
+        setStatus('Запись на паузе', 'warn');
+        micHint.textContent = 'Запись приостановлена. Нажмите «Продолжить запись», когда будете готовы.';
+      } else {
+        paused = false;
+        ws.send(JSON.stringify({ type: 'resume' }));
+        const micOk = await prepareMicrophone();
+        if (!micOk) {
+          showError('Нет доступа к микрофону. Можно отвечать текстом.');
+        } else {
+          await startCapture();
+        }
+        micHint.textContent = 'Говорите обычным голосом. Экзаменатор сам поймёт, когда вы закончили.';
+        setStatus('Можно говорить', 'ok');
+      }
+    } finally {
+      pauseBusy = false;
+      updateControls();
+    }
+  }
+
+  pauseBtn.addEventListener('click', togglePause);
 
   finishBtn.addEventListener('click', () => {
     if (!ws || ws.readyState !== WebSocket.OPEN || finishing || finished) return;
@@ -673,6 +779,10 @@
   function sendText() {
     const text = textInput.value.trim();
     if (!text) return;
+    if (paused) {
+      showError('Запись на паузе. Нажмите «Продолжить запись», чтобы отвечать.');
+      return;
+    }
     if (!ws || ws.readyState !== WebSocket.OPEN || finished) {
       showError('Соединение ещё не установлено.');
       return;
@@ -695,10 +805,13 @@
     ws = null;
     callActive = false;
     finishing = false;
+    paused = false;
+    pauseBusy = false;
     finishBtn.disabled = true;
-    setStep(2);
+    pauseBtn.disabled = true;
+    setStep(3);
+    showCallReady('Соединение прервано. Нажмите «Начать голосовую защиту результатов», чтобы попробовать снова.');
     updateControls();
-    refreshFiles();
   });
 
   loadPage();

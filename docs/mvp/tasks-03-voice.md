@@ -20,7 +20,9 @@
   - `send_audio` кодирует PCM-чанк (16 кГц mono) в base64 и шлёт в провайдера;
   - `send_text` шлёт текстовую реплику;
   - `events()` нормализует события провайдера в `Event` (README §8): `session_created`, `ready`, `user_transcript`, `agent_text`, `agent_audio`, `agent_turn_start/end`, `tool_call`, `tool_output`, `interrupted`, `usage`, `finished`, `error`;
-  - `interrupt()` отправляет событие truncate;
+  - `interrupt()` останавливает текущий ответ: отправляет `response.cancel`, а при известном `item_id` — также `conversation.item.truncate`; при `input_audio_buffer.speech_started` во время ответа агента вызывается автоматически;
+  - `pause()`/`resume()` отключают и возвращают VAD через `session.update`, чтобы приостановить диалог;
+  - `events()` дополнительно отдаёт `user_speech_started` всегда при начале речи пользователя;
   - `close()` идемпотентен.
 - FR-9.4. Транспорт инъектируем (тесты используют fake-WS, воспроизводящий скрипт событий; реального сетевого вызова в тестах нет).
 - FR-9.5. При ошибке соединения/события провайдера — `Event(type="error", code="provider_error", message=...)`.
@@ -60,7 +62,9 @@ class SessionConfig:
 - [ ] последовательность провайдерских событий → корректная последовательность `Event`.
 - [ ] `user_transcript` final=true и final=false различаются.
 - [ ] `agent_audio` кусками → столько же `agent_audio` событий.
-- [ ] `interrupt()` шлёт truncate.
+- [ ] `interrupt()` шлёт `response.cancel` (и truncate при известном item_id).
+- [ ] `speech_started` во время ответа агента автоматически отправляет `response.cancel`.
+- [ ] `pause()` отключает VAD, `resume()` возвращает его.
 - [ ] ошибка провайдера → `Event(type="error")`.
 - [ ] close идемпотентен.
 

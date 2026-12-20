@@ -1,3 +1,4 @@
+import asyncio
 import base64
 import time
 from types import SimpleNamespace
@@ -18,12 +19,15 @@ from helpers import admin_headers, generate_link, setup_pipeline
 
 
 class FakeBackend:
-    def __init__(self, config, events=None):
+    def __init__(self, config, events=None, event_delay=0.0):
         self.config = config
         self.events_list = list(events or [])
+        self.event_delay = float(event_delay or 0.0)
         self.sent_audio = []
         self.sent_text = []
         self.interrupts = 0
+        self.pauses = 0
+        self.resumes = 0
         self.closed = False
         self.connected_config = None
 
@@ -39,12 +43,20 @@ class FakeBackend:
     async def interrupt(self):
         self.interrupts += 1
 
+    async def pause(self):
+        self.pauses += 1
+
+    async def resume(self):
+        self.resumes += 1
+
     async def close(self):
         self.closed = True
 
     async def events(self):
         for event in self.events_list:
             yield event
+            if self.event_delay:
+                await asyncio.sleep(self.event_delay)
 
 
 def _make_env(
@@ -54,6 +66,7 @@ def _make_env(
     dialog_max_turns=10,
     dialog_max_duration_s=600,
     events_per_backend=None,
+    event_delay=0.0,
 ):
     store = InMemoryObjectStore()
     created = []
@@ -62,7 +75,7 @@ def _make_env(
         ev = events
         if events_per_backend is not None and len(created) < len(events_per_backend):
             ev = events_per_backend[len(created)]
-        backend = FakeBackend(config, ev)
+        backend = FakeBackend(config, ev, event_delay=event_delay)
         created.append(backend)
         return backend
 
@@ -355,6 +368,69 @@ def test_provider_error_retried_once():
         ws.send_json({"type": "finish"})
         assert ws.receive_json()["type"] == "finished"
     assert len(env.created) == 2
+
+
+def test_pause_resume_controls_backend_and_records_pause():
+    env = _make_env([Event(type="ready")])
+    with env.client.websocket_connect(f"/ws/student/{env.token}/call") as ws:
+        ws.send_json({"type": "start"})
+        session_id = ws.receive_json()["session_id"]
+        assert ws.receive_json()["type"] == "ready"
+        ws.send_json({"type": "pause"})
+        assert ws.receive_json()["type"] == "paused"
+        ws.send_json({"type": "audio", "data": base64.b64encode(b"IGNORED").decode()})
+        time.sleep(0.12)
+        ws.send_json({"type": "resume"})
+        assert ws.receive_json()["type"] == "resumed"
+        ws.send_json({"type": "finish"})
+        assert ws.receive_json()["type"] == "finished"
+
+    backend = env.created[0]
+    assert backend.pauses == 1
+    assert backend.resumes == 1
+    assert backend.sent_audio == []
+    with SessionLocal() as db:
+        session = db.get(Session, session_id)
+        assert session.pause_count == 1
+        assert session.pause_total_s > 0
+
+
+def test_thinking_time_uses_end_of_agent_voice_and_speech_start():
+    events = [
+        Event(type="ready"),
+        Event(type="agent_turn_start", seq=1),
+        Event(type="agent_text", text="Вопрос", final=True),
+        Event(type="agent_audio", data=b"A" * 24000, sample_rate=24000),
+        Event(type="agent_turn_end", seq=1),
+        Event(type="user_speech_started"),
+        Event(type="user_transcript", text="Ответ", final=True),
+    ]
+    env = _make_env(events, event_delay=0.35)
+    with env.client.websocket_connect(f"/ws/student/{env.token}/call") as ws:
+        ws.send_json({"type": "start"})
+        session_id = ws.receive_json()["session_id"]
+        assert ws.receive_json()["type"] == "ready"
+        while True:
+            msg = ws.receive_json()
+            if msg["type"] == "user_transcript" and msg.get("final"):
+                break
+        time.sleep(0.1)
+        ws.send_json({"type": "finish"})
+        while True:
+            if ws.receive_json()["type"] == "finished":
+                break
+
+    with SessionLocal() as db:
+        turns = (
+            db.query(Turn)
+            .filter(Turn.session_id == session_id)
+            .order_by(Turn.seq.asc())
+            .all()
+        )
+        student = [t for t in turns if t.role == "student"][-1]
+        assert student.thinking_time_s is not None
+        assert student.thinking_time_s > 0
+        assert student.ts_end > student.ts_start
 
 
 def test_completed_link_does_not_start():

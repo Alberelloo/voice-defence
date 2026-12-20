@@ -147,6 +147,7 @@ def _build_package(db, session: Session) -> dict:
                 "text": t.text,
                 "ts_start": t.ts_start,
                 "ts_end": t.ts_end,
+                "thinking_time_s": t.thinking_time_s,
                 "audio_duration_s": t.audio_duration_s,
             }
             for t in turns
@@ -160,7 +161,12 @@ def _build_package(db, session: Session) -> dict:
             }
             for f in files
         ],
-        "meta": {"duration_s": duration, "usage_cost": session.usage_cost or {}},
+        "meta": {
+            "duration_s": duration,
+            "usage_cost": session.usage_cost or {},
+            "pause_total_s": session.pause_total_s,
+            "pause_count": session.pause_count,
+        },
         "grader_report": None,
     }
 

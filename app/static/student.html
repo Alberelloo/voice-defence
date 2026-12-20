@@ -112,37 +112,54 @@
       <div id="file-list" class="file-list"></div>
 
       <div class="step-actions">
-        <button id="start-btn" class="primary large">Начать голосовую защиту результатов</button>
+        <button id="to-voice-btn" class="primary large">Перейти к голосовой защите</button>
       </div>
     </section>
 
     <section id="step-3" class="surface step-panel hidden">
-      <div class="call-head">
-        <div>
-          <p class="eyebrow" id="call-pipeline-name"></p>
-          <h2>Голосовая защита</h2>
+      <div id="call-ready" class="call-ready">
+        <div class="ready-mark">🎙</div>
+        <p class="eyebrow" id="call-pipeline-name"></p>
+        <h2>Готовы начать защиту?</h2>
+        <p class="lead">Микрофон и запись включатся только после нажатия кнопки. Вы сможете поставить запись на паузу, если понадобится передышка.</p>
+        <p id="ready-note" class="muted"></p>
+        <div class="ready-actions">
+          <button id="to-materials-btn" class="ghost">← К материалам</button>
+          <button id="start-btn" class="primary large">Начать голосовую защиту результатов</button>
         </div>
-        <div id="status" class="status-pill">Подключение…</div>
       </div>
 
-      <div id="transcript" class="conversation" aria-live="polite"></div>
-
-      <div class="call-footer">
-        <p id="mic-hint" class="mic-hint">Говорите обычным голосом. Экзаменатор сам поймёт, когда вы закончили.</p>
-        <button id="finish-btn" class="primary large finish-btn" disabled>Завершить и сдать голосовую защиту результатов</button>
-      </div>
-
-      <details class="text-fallback">
-        <summary>Ответить текстом</summary>
-        <div class="text-fallback-row">
-          <input type="text" id="text-input" placeholder="Ваш ответ текстом" autocomplete="off">
-          <button id="send-text-btn" class="secondary">Отправить</button>
+      <div id="call-live" class="hidden">
+        <div class="call-head">
+          <div>
+            <p class="eyebrow">Онлайн-диалог</p>
+            <h2>Голосовая защита</h2>
+          </div>
+          <div id="status" class="status-pill">Подключение…</div>
         </div>
-      </details>
 
-      <div id="retry-box" class="retry-box hidden">
-        <p>Соединение прервано. Попробуйте начать защиту ещё раз — прогресс сохранится.</p>
-        <button id="retry-btn" class="secondary">Вернуться к материалам</button>
+        <div id="transcript" class="conversation" aria-live="polite"></div>
+
+        <div class="call-footer">
+          <p id="mic-hint" class="mic-hint">Говорите обычным голосом. Экзаменатор сам поймёт, когда вы закончили.</p>
+          <div class="call-controls">
+            <button id="pause-btn" class="secondary large" disabled>Пауза записи</button>
+            <button id="finish-btn" class="primary large" disabled>Завершить и сдать голосовую защиту результатов</button>
+          </div>
+        </div>
+
+        <details class="text-fallback">
+          <summary>Ответить текстом</summary>
+          <div class="text-fallback-row">
+            <input type="text" id="text-input" placeholder="Ваш ответ текстом" autocomplete="off">
+            <button id="send-text-btn" class="secondary">Отправить</button>
+          </div>
+        </details>
+
+        <div id="retry-box" class="retry-box hidden">
+          <p>Соединение прервано. Попробуйте начать защиту ещё раз — прогресс сохранится.</p>
+          <button id="retry-btn" class="secondary">Вернуться к экрану старта</button>
+        </div>
       </div>
     </section>
   </section>

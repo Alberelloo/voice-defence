@@ -143,6 +143,8 @@ class Session(Base):
     ended_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
     error: Mapped[str | None] = mapped_column(Text, nullable=True)
     usage_cost: Mapped[dict] = mapped_column(JSONB, nullable=False, default=dict)
+    pause_total_s: Mapped[float] = mapped_column(Float, nullable=False, default=0.0)
+    pause_count: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=_now)
 
 
@@ -159,6 +161,7 @@ class Turn(Base):
     text: Mapped[str] = mapped_column(Text, nullable=False, default="")
     ts_start: Mapped[float] = mapped_column(Float, nullable=False, default=0.0)
     ts_end: Mapped[float] = mapped_column(Float, nullable=False, default=0.0)
+    thinking_time_s: Mapped[float | None] = mapped_column(Float, nullable=True)
     agent_audio_storage_key: Mapped[str | None] = mapped_column(String(512), nullable=True)
     audio_duration_s: Mapped[float | None] = mapped_column(Float, nullable=True)
     tool_events: Mapped[list] = mapped_column(JSONB, nullable=False, default=list)

@@ -48,6 +48,12 @@ class CallState:
     stopped: bool = False
     retry_used: bool = False
     backend: Any = None
+    started_at: datetime | None = None
+    user_speech_started_at: float | None = None
+    paused: bool = False
+    pause_started_at: datetime | None = None
+    pause_total_s: float = 0.0
+    pause_count: int = 0
     grace_seconds: float = 60.0
     websocket: Any = None
     settings: Any = None
@@ -74,6 +80,29 @@ def _wav_bytes(pcm: bytes, sample_rate: int) -> bytes:
 
 def _pcm_duration(pcm: bytes, sample_rate: int) -> float:
     return len(pcm) / float(sample_rate * 2)
+
+
+def _elapsed(state: CallState) -> float:
+    if state.started_at is None:
+        return 0.0
+    return max(0.0, (_now() - state.started_at).total_seconds())
+
+
+def _close_pause_interval(state: CallState) -> None:
+    if state.paused and state.pause_started_at is not None:
+        state.pause_total_s += max(0.0, (_now() - state.pause_started_at).total_seconds())
+    state.paused = False
+    state.pause_started_at = None
+
+
+def _persist_pause_metrics(state: CallState) -> None:
+    _close_pause_interval(state)
+    with SessionLocal() as db:
+        session = db.get(Session, state.session_id)
+        if session is not None:
+            session.pause_total_s = float(state.pause_total_s)
+            session.pause_count = int(state.pause_count)
+            db.commit()
 
 
 def _persist_user_audio(state: CallState) -> None:
@@ -110,6 +139,10 @@ def _create_turn(
     session: Session,
     role: str,
     text: str = "",
+    *,
+    ts_start: float | None = None,
+    ts_end: float | None = None,
+    thinking_time_s: float | None = None,
 ) -> Turn:
     elapsed = 0.0
     if session.started_at is not None:
@@ -120,8 +153,9 @@ def _create_turn(
         seq=int(max_seq) + 1,
         role=role,
         text=text,
-        ts_start=elapsed,
-        ts_end=elapsed,
+        ts_start=elapsed if ts_start is None else ts_start,
+        ts_end=elapsed if ts_end is None else ts_end,
+        thinking_time_s=thinking_time_s,
     )
     db.add(turn)
     db.commit()
@@ -130,12 +164,44 @@ def _create_turn(
     return turn
 
 
-def _add_student_turn(state: CallState, text: str) -> int:
+def _add_student_turn(state: CallState, text: str, *, from_speech: bool = True) -> int:
     with SessionLocal() as db:
         session = db.get(Session, state.session_id)
         if session is None:
             return 0
-        _create_turn(db, session, "student", text)
+        elapsed = _elapsed(state)
+        if from_speech and state.user_speech_started_at is not None:
+            ts_start = state.user_speech_started_at
+        else:
+            ts_start = elapsed
+        ts_end = elapsed
+        prev_agent = (
+            db.query(Turn)
+            .filter(Turn.session_id == session.id, Turn.role == "agent")
+            .order_by(Turn.seq.desc())
+            .first()
+        )
+        thinking_time = None
+        if prev_agent is not None:
+            if state.current_agent_turn_id and prev_agent.id == state.current_agent_turn_id:
+                thinking_time = 0.0
+            else:
+                if prev_agent.audio_duration_s:
+                    agent_voice_end = float(prev_agent.ts_start or 0.0) + float(prev_agent.audio_duration_s or 0.0)
+                else:
+                    agent_voice_end = float(prev_agent.ts_end or 0.0)
+                thinking_time = max(0.0, round(ts_start - agent_voice_end, 3))
+        _create_turn(
+            db,
+            session,
+            "student",
+            text,
+            ts_start=ts_start,
+            ts_end=ts_end,
+            thinking_time_s=thinking_time,
+        )
+    if from_speech:
+        state.user_speech_started_at = None
     state.student_turns += 1
     return state.student_turns
 
@@ -166,6 +232,8 @@ def _finish_agent_turn(state: CallState) -> None:
     if not state.current_agent_turn_id:
         return
     turn_id = state.current_agent_turn_id
+    key = None
+    duration = None
     if state.current_agent_audio:
         key = f"audio/turns/{turn_id}.wav"
         state.store.put(
@@ -173,14 +241,15 @@ def _finish_agent_turn(state: CallState) -> None:
             _wav_bytes(bytes(state.current_agent_audio), state.current_agent_sample_rate),
             "audio/wav",
         )
-        with SessionLocal() as db:
-            turn = db.get(Turn, turn_id)
-            if turn is not None:
+        duration = _pcm_duration(bytes(state.current_agent_audio), state.current_agent_sample_rate)
+    with SessionLocal() as db:
+        turn = db.get(Turn, turn_id)
+        if turn is not None:
+            turn.ts_end = _elapsed(state)
+            if key:
                 turn.agent_audio_storage_key = key
-                turn.audio_duration_s = _pcm_duration(
-                    bytes(state.current_agent_audio), state.current_agent_sample_rate
-                )
-                db.commit()
+                turn.audio_duration_s = duration
+            db.commit()
     state.current_agent_turn_id = None
     state.current_agent_turn_seq = None
     state.current_agent_audio = bytearray()
@@ -263,6 +332,7 @@ async def _finalize_state(state: CallState, status: str, error: str | None = Non
     if ACTIVE_LINKS.get(state.link_id) == state.session_id:
         ACTIVE_LINKS.pop(state.link_id, None)
     _persist_user_audio(state)
+    _close_pause_interval(state)
     with SessionLocal() as db:
         session = db.get(Session, state.session_id)
         if session is None:
@@ -277,6 +347,8 @@ async def _finalize_state(state: CallState, status: str, error: str | None = Non
             usage = dict(session.usage_cost or {})
             usage["cost"] = compute_cost(session.provider, usage, rates)
             session.usage_cost = usage
+            session.pause_total_s = float(state.pause_total_s)
+            session.pause_count = int(state.pause_count)
             session.status = status
             session.error = error
             session.ended_at = _now()
@@ -329,7 +401,12 @@ def _build_session_config(db, link: Link) -> SessionConfig:
 
 async def _handle_backend_event(event: Event, state: CallState) -> None:
     if event.type == "ready":
-        await _send(state, {"type": "ready"})
+        if not state.paused:
+            await _send(state, {"type": "ready"})
+    elif event.type == "user_speech_started":
+        if state.user_speech_started_at is None:
+            state.user_speech_started_at = _elapsed(state)
+        await _send(state, {"type": "user_speech_started"})
     elif event.type == "user_transcript":
         await _send(state, {"type": "user_transcript", "text": event.text or "", "final": bool(event.final)})
         if event.final and (event.text or ""):
@@ -557,6 +634,9 @@ async def student_call_ws(websocket: WebSocket, token: str):
             max_turns=config.max_turns,
             websocket=websocket,
             settings=getattr(websocket.app.state, "settings", None),
+            started_at=session.started_at,
+            pause_total_s=float(session.pause_total_s or 0.0),
+            pause_count=int(session.pause_count or 0),
             grace_seconds=float(getattr(websocket.app.state, "grace_seconds", 60.0)),
         )
         log_event("session.started", session_id=session.id, provider=session.provider)
@@ -622,6 +702,8 @@ async def student_call_ws(websocket: WebSocket, token: str):
                 if mtype == "ping":
                     await _send(state, {"type": "pong"})
                 elif mtype == "audio":
+                    if state.paused:
+                        continue
                     raw = message.get("data") or ""
                     try:
                         chunk = base64.b64decode(raw) if raw else b""
@@ -632,10 +714,12 @@ async def student_call_ws(websocket: WebSocket, token: str):
                         state.user_pcm.extend(chunk)
                         await state.backend.send_audio(chunk)
                 elif mtype == "text":
+                    if state.paused:
+                        continue
                     text = message.get("text") or ""
                     if not text:
                         continue
-                    count = _add_student_turn(state, text)
+                    count = _add_student_turn(state, text, from_speech=False)
                     if count >= state.max_turns:
                         await _finalize_state(state, "completed")
                         await _send(state, {"type": "finished", "session_id": state.session_id})
@@ -643,6 +727,25 @@ async def student_call_ws(websocket: WebSocket, token: str):
                         state.stopped = True
                         break
                     await state.backend.send_text(text)
+                elif mtype == "pause":
+                    if not state.paused:
+                        state.paused = True
+                        state.pause_started_at = _now()
+                        state.pause_count += 1
+                        try:
+                            await state.backend.pause()
+                        except Exception:
+                            pass
+                        _mark_barge_in(state)
+                        await _send(state, {"type": "paused"})
+                elif mtype == "resume":
+                    if state.paused:
+                        _close_pause_interval(state)
+                        try:
+                            await state.backend.resume()
+                        except Exception:
+                            pass
+                        await _send(state, {"type": "resumed"})
                 elif mtype == "interrupt":
                     await state.backend.interrupt()
                     _mark_barge_in(state)
@@ -659,6 +762,7 @@ async def student_call_ws(websocket: WebSocket, token: str):
                 if ACTIVE_LINKS.get(link.id) == session.id:
                     ACTIVE_LINKS.pop(link.id, None)
                 _persist_user_audio(state)
+                _persist_pause_metrics(state)
                 asyncio.create_task(_grace_finalize(session.id, state.grace_seconds))
         finally:
             ACTIVE_SESSIONS.discard(session.id)
