@@ -1,0 +1,29 @@
+from functools import lru_cache
+
+from pydantic_settings import BaseSettings, SettingsConfigDict
+
+
+class Settings(BaseSettings):
+    """Конфигурация сервиса из окружения/.env (README §4)."""
+
+    model_config = SettingsConfigDict(env_file=".env", env_file_encoding="utf-8", extra="ignore")
+
+    database_url: str
+    jwt_secret: str = ""
+    admin_email: str = ""
+    admin_password: str = ""
+
+    s3_endpoint: str
+    s3_access_key: str
+    s3_secret_key: str
+    s3_bucket: str
+
+    yandex_api_key: str = ""
+    yandex_folder_id: str = ""
+    llm_providers: str = "{}"
+    cost_rates: str = "{}"
+
+
+@lru_cache
+def get_settings() -> Settings:
+    return Settings()

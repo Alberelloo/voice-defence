@@ -52,6 +52,31 @@ research/
 - Юридическая проверка (152-ФЗ / соглашения с провайдерами) — обязательный гейт перед пилотом.
 - Зафиксированный стек: Python 3.12 + FastAPI, PostgreSQL, MinIO, JWT, WebSocket, OpenAI-совместимый LLM-адаптер.
 
+## Запуск (разработка)
+
+```bash
+# 1. окружение
+python -m venv .venv
+.\.venv\Scripts\pip install -r requirements.txt      # Windows
+# source .venv/bin/activate && pip install -r requirements.txt   # Linux/macOS
+
+# 2. конфиг
+cp .env.example .env        # заполнить DATABASE_URL / S3_* / JWT_SECRET / ADMIN_*
+
+# 3. зависимости (PostgreSQL + MinIO)
+docker compose up -d postgres minio minio-init
+
+# 4. миграции и запуск
+.\.venv\Scripts\alembic upgrade head
+.\.venv\Scripts\uvicorn app.main:app --reload --port 8000
+
+# 5. проверка
+curl http://localhost:8000/healthz
+```
+
+Тесты: `.\.venv\Scripts\python -m pytest tests -q`.  
+Полный стек в Docker: `docker compose up --build` (API на `:8000`).
+
 ## Лицензия / приватность
 
 Внимание к персональным данным: голос и материалы студентов обрабатываются провайдерами; требуется согласие и соблюдение применимого законодательства (в РФ — 152-ФЗ). Аудио/транскрипты хранятся на собственной ВМ и удаляются по окончании курса.

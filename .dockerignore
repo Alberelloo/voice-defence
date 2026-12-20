@@ -1,0 +1,12 @@
+.git
+.venv
+__pycache__
+.pytest_cache
+tests
+docs
+research
+*.wav
+*.mp3
+*.ogg
+*.opus
+.env
