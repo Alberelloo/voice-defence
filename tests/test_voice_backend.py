@@ -63,19 +63,20 @@ def test_connect_sends_session_update():
         update = transport.sent[-1]
         assert update["type"] == "session.update"
         session = update["session"]
+        assert session["type"] == "realtime"
         assert "ROLE" in session["instructions"]
         assert "Q1" in session["instructions"]
         assert "PROBE" in session["instructions"]
         assert "CTX" in session["instructions"]
         assert "7" in session["instructions"] and "300" in session["instructions"]
-        assert session["voice"] == "filipp"
-        assert session["language"] == "ru-RU"
-        assert session["input_audio_transcription"]["enabled"] is True
-        assert session["turn_detection"]["type"] == "server_vad"
-        assert session["turn_detection"]["silence_duration_ms"] == 500
-        assert session["turn_detection"]["threshold"] == 0.4
-        assert session["max_turns"] == 7
-        assert session["max_duration_s"] == 300
+        assert session["output_modalities"] == ["audio"]
+        assert session["audio"]["input"]["format"] == {"type": "audio/pcm", "rate": 16000}
+        assert session["audio"]["input"]["languages"] == ["ru-RU"]
+        assert session["audio"]["input"]["turn_detection"]["type"] == "server_vad"
+        assert session["audio"]["input"]["turn_detection"]["silence_duration_ms"] == 500
+        assert session["audio"]["input"]["turn_detection"]["threshold"] == 0.4
+        assert session["audio"]["output"]["format"] == {"type": "audio/pcm", "rate": 24000}
+        assert session["audio"]["output"]["voice"] == "filipp"
 
     asyncio.run(run())
 
@@ -106,10 +107,11 @@ def test_events_normalization():
             {"type": "conversation.item.input_audio_transcription.delta", "delta": "При"},
             {"type": "conversation.item.input_audio_transcription.completed", "transcript": "Привет"},
             {"type": "response.created"},
-            {"type": "response.audio_transcript.delta", "delta": "Да"},
-            {"type": "response.audio_transcript.done", "transcript": "Да, конечно"},
-            {"type": "response.audio.delta", "delta": audio_chunk},
-            {"type": "response.audio.delta", "delta": audio_chunk},
+            {"type": "response.output_audio.delta", "delta": audio_chunk},
+            {"type": "response.output_text.done", "text": "дубль текста"},
+            {"type": "response.output_audio_transcript.delta", "delta": "Да"},
+            {"type": "response.output_audio_transcript.done", "transcript": "Да, конечно"},
+            {"type": "response.output_audio.delta", "delta": audio_chunk},
             {"type": "response.done", "response": {"usage": {"input_tokens": 10, "output_tokens": 20}}},
             {"type": "session.finished"},
         ]

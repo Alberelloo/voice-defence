@@ -96,12 +96,14 @@ research/
 
 - голосовой бэкенд заменяется на `DemoVoiceBackend`: после ~1.5 с «речи» появляется демо-транскрипт, агент отвечает текстом и коротким тоном;
 - проверяющая модель возвращает демо-черновик `Assessment` без вызова LLM;
-- реальные провайдеры и ключи не используются. В продакшене `DEMO_MODE` должен быть `false`;
+- реальные провайдеры и ключи не используются. В продакшене `DEMO_MODE` должен быть `false`; можно включать отдельно `DEMO_VOICE` и `DEMO_VERIFIER` (например, реальный голос + демо-проверка без LLM);
 - для стенда без MinIO можно задать `OBJECT_STORE_BACKEND=local` — файлы и аудио пишутся в `data/objects` (папка в `.gitignore`).
 
 ## Провайдеры и ключи
 
-- **Yandex Realtime (AI Studio):** консоль [Yandex Cloud](https://console.yandex.cloud/) → каталог (его ID нужен как `YANDEX_FOLDER_ID`) → IAM → сервисный аккаунт с ролью AI Studio (`ai.models.user`; при необходимости SpeechKit-роли) → API-ключ сервисного аккаунта (`YANDEX_API_KEY`). Realtime-агент/endpoint удобно создать в [AI Studio](https://aistudio.yandex.ru/ru) (Agent Atelier); `YANDEX_REALTIME_URL` — WebSocket-endpoint из консоли/документации. Обзор: [Realtime API в Yandex AI Studio](https://yandex.cloud/ru/blog/realtime-api-voice-agents-yandex-ai-studio).
+- **Yandex Realtime (AI Studio):** консоль [Yandex Cloud](https://console.yandex.cloud/) → каталог (его ID нужен как `YANDEX_FOLDER_ID`) → IAM → сервисный аккаунт с ролью AI Studio (`ai.models.user`; при необходимости SpeechKit-роли) → API-ключ сервисного аккаунта (`YANDEX_API_KEY`). Для двунаправленного диалога нужна агентская модель, например `speech-realtime-max-tts-live`:
+  `wss://ai.api.cloud.yandex.net/v1/realtime/openai?model=gpt://<folder>/speech-realtime-max-tts-live/latest`.
+  Модель `speech-realtime-tts-live` — только синтез текста, аудио на вход не принимает. Header для API-ключа: `Authorization: Api-Key <key>`; при IAM-токене — `Bearer <token>`. Realtime-агент/endpoint удобно создать в [AI Studio](https://aistudio.yandex.ru/ru) (Agent Atelier). Обзор: [Realtime API в Yandex AI Studio](https://yandex.cloud/ru/blog/realtime-api-voice-agents-yandex-ai-studio).
 - **Qwen Omni Realtime (Alibaba Cloud Model Studio):** активировать сервис, создать API-ключ выбранного региона (`QWEN_API_KEY`) и взять Workspace ID. WebSocket-endpoint для Сингапура: `wss://<workspace-id>.ap-southeast-1.maas.aliyuncs.com/api-ws/v1/realtime` (`QWEN_REALTIME_URL`); модель `qwen3.8-omni-flash-realtime` подставляется в query параметром. Документация: [Qwen-Omni-Realtime](https://www.alibabacloud.com/help/en/model-studio/realtime), [получение API key](https://www.alibabacloud.com/help/en/model-studio/get-api-key), [Workspace ID](https://www.alibabacloud.com/help/en/model-studio/obtain-the-app-id-and-workspace-id).
 - **Проверяющая LLM (OpenAI-совместимая, не OpenAI):** варианты — Qwen через DashScope (`https://dashscope-intl.aliyuncs.com/compatible-mode/v1`, ключ Qwen, модель `qwen-plus`) или DeepSeek (`https://api.deepseek.com/v1`, модель `deepseek-chat`, ключ [DeepSeek Platform](https://platform.deepseek.com/api_keys)). Провайдер задаётся в `LLM_PROVIDERS` как JSON:
   `{"qwen": {"base_url": "https://dashscope-intl.aliyuncs.com/compatible-mode/v1", "api_key": "...", "default_model": "qwen-plus"}}`.

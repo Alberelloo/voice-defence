@@ -215,7 +215,8 @@ def process_job(
         package = _build_package(db, session)
         messages = _build_messages(verifier_cfg, package)
         if demo_mode is None:
-            demo_mode = bool(get_settings().demo_mode)
+            settings = get_settings()
+            demo_mode = bool(settings.demo_mode or settings.demo_verifier)
         if demo_mode:
             content = _demo_result(verifier_cfg)
         else:

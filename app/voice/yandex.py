@@ -28,6 +28,7 @@ class YandexRealtimeBackend(VoiceBackend):
         self._turn_seq = 0
         self._agent_speaking = False
         self._current_item_id: str | None = None
+        self._seen_audio_output = False
 
     @staticmethod
     def _build_instructions(config: SessionConfig) -> str:
@@ -48,17 +49,23 @@ class YandexRealtimeBackend(VoiceBackend):
     def _session_payload(self, config: SessionConfig) -> dict:
         turn_detection = {"type": "server_vad"}
         turn_detection.update(config.turn_detection or {})
-        return {
-            "instructions": self._build_instructions(config),
-            "voice": config.voice,
-            "language": config.language,
-            "modalities": ["audio", "text"],
-            "input_audio_format": "pcm16",
-            "output_audio_format": "pcm16",
-            "input_audio_transcription": {"enabled": True, "language": config.language},
+        instructions = self._build_instructions(config)
+        if config.language:
+            instructions += f"\n\nЯзык общения: {config.language}."
+        audio_input = {
+            "format": {"type": "audio/pcm", "rate": 16000},
             "turn_detection": turn_detection,
-            "max_turns": config.max_turns,
-            "max_duration_s": config.max_duration_s,
+        }
+        if config.language:
+            audio_input["languages"] = [config.language]
+        audio_output = {"format": {"type": "audio/pcm", "rate": 24000}}
+        if config.voice:
+            audio_output["voice"] = config.voice
+        return {
+            "type": "realtime",
+            "instructions": instructions,
+            "output_modalities": ["audio"],
+            "audio": {"input": audio_input, "output": audio_output},
         }
 
     async def connect(self, config: SessionConfig) -> None:
@@ -154,11 +161,20 @@ class YandexRealtimeBackend(VoiceBackend):
             return [Event(type="user_transcript", text=raw.get("delta", ""), final=False)]
         if event_type == "conversation.item.input_audio_transcription.completed":
             return [Event(type="user_transcript", text=raw.get("transcript", ""), final=True)]
-        if event_type == "response.audio_transcript.delta":
+        if event_type in ("response.output_audio_transcript.delta", "response.audio_transcript.delta"):
             return [Event(type="agent_text", text=raw.get("delta", ""), final=False)]
-        if event_type == "response.audio_transcript.done":
+        if event_type in ("response.output_audio_transcript.done", "response.audio_transcript.done"):
             return [Event(type="agent_text", text=raw.get("transcript", ""), final=True)]
-        if event_type == "response.audio.delta":
+        if event_type in ("response.output_text.delta", "response.text.delta"):
+            if self._seen_audio_output:
+                return []
+            return [Event(type="agent_text", text=raw.get("delta", ""), final=False)]
+        if event_type in ("response.output_text.done", "response.text.done"):
+            if self._seen_audio_output:
+                return []
+            return [Event(type="agent_text", text=raw.get("text", ""), final=True)]
+        if event_type in ("response.output_audio.delta", "response.audio.delta"):
+            self._seen_audio_output = True
             delta = raw.get("delta", "")
             try:
                 data = base64.b64decode(delta) if delta else b""
@@ -170,6 +186,7 @@ class YandexRealtimeBackend(VoiceBackend):
         if event_type == "response.created":
             self._turn_seq += 1
             self._agent_speaking = True
+            self._seen_audio_output = False
             return [Event(type="agent_turn_start", seq=self._turn_seq)]
         if event_type == "response.done":
             self._agent_speaking = False

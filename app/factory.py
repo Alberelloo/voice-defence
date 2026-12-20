@@ -71,7 +71,7 @@ def create_app(
     app.state.object_store = object_store
     app.state.grace_seconds = grace_seconds
     if voice_backend_factory is None:
-        if settings.demo_mode:
+        if settings.demo_mode or settings.demo_voice:
             def voice_backend_factory(config):  # noqa: ANN001
                 return DemoVoiceBackend()
         else:

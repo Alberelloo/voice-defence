@@ -33,6 +33,8 @@ class Settings(BaseSettings):
 
     # Локальное демо без ключей провайдеров: fake-голос и fake-проверка.
     demo_mode: bool = False
+    demo_voice: bool = False
+    demo_verifier: bool = False
 
 
 @lru_cache
