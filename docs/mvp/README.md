@@ -124,6 +124,7 @@ pipelines(
 links(
   id, pipeline_id uuid, student_label text,
   token_hash text unique, status text, expires_at timestamptz,
+  consent_accepted_at timestamptz,   -- null, пока не принято согласие
   config_snapshot jsonb, created_at
 )
 -- status ∈ ('created','opened','in_progress','completed','expired','revoked')
@@ -167,6 +168,12 @@ jobs(
 ```
 
 **Правило версий:** `version` увеличивается на 1 при каждом обновлении сущности (сервером, атомарно). История старых ревизий в MVP не хранится. `pipelines.dialog_config`/`verifier_config` — снапшот на момент создания/перепривязки пайплайна; `links.config_snapshot` — снапшот на момент генерации ссылки.
+
+**Констрейнты и индексы:**
+- UNIQUE: `admin_users.email`, `links.token_hash`, `assessments.session_id` (одна проверка на сессию).
+- FK с индексами: `links.pipeline_id`, `sessions.link_id`, `sessions.pipeline_id`, `submission_files.link_id`, `turns.session_id`, `assessments.session_id`, `jobs.status`.
+- Композитный индекс `turns(session_id, seq)`.
+- `pipelines.max_files` (лимит числа файлов на ссылку, default 20) — добавляется в снапшот ссылки.
 
 ---
 
@@ -299,3 +306,13 @@ MVP реализует только `YandexRealtimeBackend` (T09). `QwenOmniBack
 2. Сквозной сценарий работает: admin создаёт модели и пайплайн → генерирует ссылку → студент загружает файлы и проходит голосовую защиту (Yandex) → сервер сохраняет транскрипт/аудио → воркер выдаёт черновик → admin финализирует → экспорт скачивается.
 3. Ключи не утекают; данные студента не в git; чужие сессии недоступны.
 4. Запуск одной командой (см. T01); `.env.example` заполнен документацией.
+
+---
+
+## 14. Стратегия тестирования (глобально)
+
+- **Unit:** адаптеры и логика на fake-`VoiceBackend`/`ObjectStore`/LLM; без сети и реальных ключей.
+- **Integration:** FastAPI TestClient + тестовая PostgreSQL + fake-ObjectStore; проверка контрактов API/WS и инвариантов.
+- **E2E smoke:** сквозной сценарий со скриптованным fake-провайдером (последовательность `Event`).
+- **Golden-фикстуры:** фиксированные `SessionPackage` и результат проверки для регрессий.
+- **Правило:** секреты провайдеров не используются в тестах; реальные сетевые вызовы — только в ручном спайке.

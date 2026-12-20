@@ -84,7 +84,7 @@ class SessionConfig:
 ### Требования (FR)
 
 - FR-10.1. `WS /ws/student/{token}/call`. Аутентификация по токену ссылки.
-- FR-10.2. Старт: если `link.status=opened` и сессии нет → создать `sessions` (provider/model_id/voice/language из `config_snapshot`, `status=in_progress`, `started_at=now`), перевести `link.status=in_progress`, отправить `session_created`.
+- FR-10.2. Старт: если `link.status=opened` и сессии нет → создать `sessions` (provider/model_id/voice/language из `config_snapshot`, `status=in_progress`, `started_at=now`), перевести `link.status=in_progress`, отправить `session_created`. Требует `consent_accepted_at != null`; иначе `error {code:"consent_required"}` и close `4401`.
 - FR-10.3. `provider=qwen_omni_realtime` → `Event(type="error", code="not_implemented")` и close `4001` (до T15).
 - FR-10.4. Аудио: `audio` → `backend.send_audio`; параллельно пишется полный студенческий поток в `audio/sessions/{session_id}/user.wav` (ObjectStore), `user_audio_duration_s` на финише.
 - FR-10.5. Реплики: `user_transcript(final=true)` → создать/обновить `turns(role=student, text)`; `agent_text(final=true)` → создать `turns(role=agent, text)`; `seq` монотонный.
@@ -103,6 +103,7 @@ class SessionConfig:
 ### Корнер-кейсы
 
 - `start` на `link.status=completed/revoked/expired` → close `4409` без сессии.
+- `start` без принятого согласия → `consent_required`, close `4401`.
 - Повторный `start` при существующей `in_progress`-сессии — вернуть текущую сессию (не создавать дубль).
 - `audio` до `start` — игнорировать (или close 4001) — **зафиксировать: игнорировать с `error`-событием**.
 - `finish` до `start` — close `4409`.

@@ -22,7 +22,7 @@
   - `verifier` = `verifier_config` из `links.config_snapshot` (role_prompt, criteria, reference_materials);
   - `meta` (duration_s, usage_cost);
   - `grader_report` — отсутствует в MVP (null).
-- FR-11.5. Вызов LLM через OpenAI-совместимый адаптер: `provider` из verifier_config → настройки из `LLM_PROVIDERS` (base_url, api_key, default_model); `model_id` из verifier_config (или default_model).
+- FR-11.5. Вызов LLM через OpenAI-совместимый адаптер: `provider` из verifier_config → настройки из `LLM_PROVIDERS` (base_url, api_key, default_model); `model_id` из verifier_config (или default_model). Таймаут запроса 120 с; при `provider_unavailable`/сетевой ошибке — до 3 попыток с backoff (1с/2с/4с), затем job → `failed`.
 - FR-11.6. Промпт проверки строится из `role_prompt` + `criteria` (JSON) + `reference_materials` + `SessionPackage`; требование к модели: вернуть строго JSON по README §10, без markdown.
 - FR-11.7. Парсинг результата: JSON → проверить, что `criteria` непустой, `id` совпадают с конфигом, `level` в диапазоне; иначе `last_error="invalid_verifier_output"`, job → `failed`.
 - FR-11.8. Создать/обновить `Assessment` (одна запись на сессию): `status=draft`, `criteria_results`, `summary`, `gaps`, `recommended_followup`, `verifier_config` (снапшот). Обновление перезаписывает draft, не создавая дубль.

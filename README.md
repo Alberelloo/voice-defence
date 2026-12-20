@@ -23,6 +23,7 @@ docs/
   spec.md               — функциональные/нефункциональные требования, доменная модель
   system-design.md      — компоненты, потоки, БД, безопасность, деплой
   adr.md                — архитектурные решения (ADR-0001…0012)
+  review.md             — ревью полноты требований и закрытые пробелы
   mvp/
     README.md           — мастер-план MVP, контракты, схема БД, инварианты
     tasks-01-admin.md   — T01–T06 (фундамент, auth, конфиги, пайплайн, ссылки)
@@ -40,6 +41,7 @@ research/
 2. [docs/system-design.md](docs/system-design.md) — как устроено.
 3. [docs/adr.md](docs/adr.md) — почему приняты те или иные решения.
 4. [docs/mvp/README.md](docs/mvp/README.md) — задачи для реализации MVP.
+5. [docs/review.md](docs/review.md) — чек-лист полноты и открытые вопросы.
 
 ## MVP (кратко)
 

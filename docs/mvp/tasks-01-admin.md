@@ -231,7 +231,7 @@
 - FR-5.2. `GET list`, `GET /{id}`, `PUT /{id}`.
 - FR-5.3. PUT меняет параметры; если `dialog_model_id`/`verifier_model_id` изменились — повторно замораживает конфиги от новых моделей.
 - FR-5.4. `status` ∈ {`draft`,`active`,`archived`}; переходы: `draft→active`, `active→archived`, `draft→archived`. Переход из `archived` запрещён.
-- FR-5.5. `allowed_file_types` — массив расширений без точки (`["txt","md","json","csv","py","ipynb","log"]`); `max_file_size_bytes>0`, `max_total_bytes>=max_file_size_bytes`, `default_duration_s>0`.
+- FR-5.5. `allowed_file_types` — массив расширений без точки (`["txt","md","json","csv","py","ipynb","log"]`); `max_file_size_bytes>0`, `max_total_bytes>=max_file_size_bytes`, `default_duration_s>0`, `max_files>0`.
 
 ### Контракты (API)
 
@@ -243,6 +243,7 @@
   "allowed_file_types": ["txt","md","json","csv","py","ipynb","log"],
   "max_file_size_bytes": 10000000,
   "max_total_bytes": 50000000,
+  "max_files": 20,
   "default_duration_s": 900,
   "consent_text": "str",
   "status": "active"
