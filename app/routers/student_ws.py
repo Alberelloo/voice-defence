@@ -126,6 +126,7 @@ def _create_turn(
     db.add(turn)
     db.commit()
     db.refresh(turn)
+    log_event("turn.created", session_id=session.id, provider=session.provider, turn=turn.seq, role=role)
     return turn
 
 
@@ -286,8 +287,13 @@ async def _finalize_state(state: CallState, status: str, error: str | None = Non
                 elif link.status == "in_progress":
                     link.status = "opened"
             db.commit()
+            student_count = (
+                db.query(Turn)
+                .filter(Turn.session_id == session.id, Turn.role == "student")
+                .count()
+            )
             log_event("session.finished", session_id=session.id, provider=session.provider, status=status)
-            if status == "completed":
+            if status == "completed" and student_count >= 1:
                 schedule_verification(db, session.id)
 
 

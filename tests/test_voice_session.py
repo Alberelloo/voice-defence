@@ -118,6 +118,19 @@ def test_start_audio_finish(client=None):
     assert env.store.exists(f"audio/sessions/{session_id}/user.wav")
 
 
+def test_finish_without_student_turns_does_not_schedule_verification():
+    env = _make_env([Event(type="ready")])
+    with env.client.websocket_connect(f"/ws/student/{env.token}/call") as ws:
+        ws.send_json({"type": "start"})
+        session_id = ws.receive_json()["session_id"]
+        assert ws.receive_json()["type"] == "ready"
+        ws.send_json({"type": "finish"})
+        assert ws.receive_json()["type"] == "finished"
+    with SessionLocal() as db:
+        jobs = db.query(Job).filter(Job.type == "verifier").all()
+        assert not [j for j in jobs if (j.payload or {}).get("session_id") == session_id]
+
+
 def test_text_turn_and_send_text():
     env = _make_env([Event(type="ready")])
     with env.client.websocket_connect(f"/ws/student/{env.token}/call") as ws:
