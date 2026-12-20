@@ -301,6 +301,7 @@ def _finalize_stale_session(session_id: str) -> None:
         rates = parse_cost_rates(get_settings())
         usage = dict(session.usage_cost or {})
         usage["cost"] = compute_cost(session.provider, usage, rates)
+        usage["total_cost"] = round(float(usage["cost"]) + float(usage.get("verifier_cost") or 0), 6)
         session.usage_cost = usage
         session.status = status
         session.error = error
@@ -346,6 +347,7 @@ async def _finalize_state(state: CallState, status: str, error: str | None = Non
                     rates = {}
             usage = dict(session.usage_cost or {})
             usage["cost"] = compute_cost(session.provider, usage, rates)
+            usage["total_cost"] = round(float(usage["cost"]) + float(usage.get("verifier_cost") or 0), 6)
             session.usage_cost = usage
             session.pause_total_s = float(state.pause_total_s)
             session.pause_count = int(state.pause_count)

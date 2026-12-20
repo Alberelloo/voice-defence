@@ -26,8 +26,13 @@ def call_llm(
     *,
     timeout: float = 120.0,
     retry_delays: tuple[float, ...] = (1.0, 2.0, 4.0),
+    usage: dict | None = None,
 ) -> str:
-    """OpenAI-совместимый вызов чат-модели с ретраями."""
+    """OpenAI-совместимый вызов чат-модели с ретраями.
+
+    Если передан ``usage``, туда записываются prompt/completion токены
+    последнего успешного ответа — для расчёта стоимости проверки.
+    """
     base_url = (provider_cfg.get("base_url") or "").rstrip("/")
     if not base_url:
         raise ProviderUnavailable("base_url is not configured")
@@ -47,6 +52,15 @@ def call_llm(
             if resp.status_code >= 400:
                 raise ProviderUnavailable(f"LLM HTTP {resp.status_code}")
             data = resp.json()
+            if usage is not None:
+                raw_usage = data.get("usage") or {}
+                usage.clear()
+                usage["input_tokens"] = int(
+                    raw_usage.get("prompt_tokens") or raw_usage.get("input_tokens") or 0
+                )
+                usage["output_tokens"] = int(
+                    raw_usage.get("completion_tokens") or raw_usage.get("output_tokens") or 0
+                )
             return data["choices"][0]["message"]["content"]
         except ProviderUnavailable:
             raise

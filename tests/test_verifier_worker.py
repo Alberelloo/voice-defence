@@ -226,6 +226,68 @@ def test_session_not_completed_fails():
         assert job.last_error == "session_not_completed"
 
 
+def test_call_llm_records_usage(monkeypatch):
+    from app.llm import call_llm
+
+    class FakeResponse:
+        status_code = 200
+
+        def json(self):
+            return {
+                "choices": [{"message": {"content": "ok"}}],
+                "usage": {"prompt_tokens": 123, "completion_tokens": 45},
+            }
+
+    class FakeClient:
+        def __init__(self, *args, **kwargs):
+            pass
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *args):
+            return False
+
+        def post(self, *args, **kwargs):
+            return FakeResponse()
+
+    monkeypatch.setattr("app.llm.httpx.Client", FakeClient)
+    usage = {}
+    assert call_llm({"base_url": "http://test/v1"}, "model", [], usage=usage) == "ok"
+    assert usage == {"input_tokens": 123, "output_tokens": 45}
+
+
+def test_worker_records_verifier_cost(monkeypatch):
+    link_id = _link_id()
+    session_id = _make_session(link_id)
+    with SessionLocal() as db:
+        schedule_verification(db, session_id)
+    job = _jobs_for_session(session_id)[0]
+
+    def fake_call_llm(cfg, model, messages, **kwargs):
+        usage = kwargs.get("usage")
+        if usage is not None:
+            usage.update({"input_tokens": 2000, "output_tokens": 500})
+        return _good_result()
+
+    monkeypatch.setattr("app.verifier_worker.call_llm", fake_call_llm)
+    monkeypatch.setattr(
+        "app.verifier_worker.parse_cost_rates",
+        lambda settings: {"test": {"input_per_1k": 0.1, "output_per_1k": 0.2}},
+    )
+    process_job(job.id, retry_delays=(0, 0, 0))
+
+    with SessionLocal() as db:
+        session = db.get(Session, session_id)
+        usage = session.usage_cost
+        assert usage["verifier_input_tokens"] == 2000
+        assert usage["verifier_output_tokens"] == 500
+        assert usage["verifier_cost"] == pytest.approx(0.3)
+        assert usage["total_cost"] == pytest.approx(0.3)
+        assert usage["verifier_provider"] == "test"
+        assert usage["verifier_model"] == "test-model"
+
+
 def test_finalized_assessment_prevents_rerun():
     link_id = _link_id()
     session_id = _make_session(link_id)

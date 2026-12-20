@@ -230,6 +230,8 @@ tr.clickable:hover td { background: #fafbff; }
 /* overview */
 .bar-list { display: grid; gap: 12px; }
 .bar-row { display: grid; gap: 5px; }
+.bar-foot { display: flex; align-items: center; justify-content: space-between; gap: 8px; flex-wrap: wrap; }
+.bar-foot .small-btn { padding: 4px 9px; }
 .bar-label { display: flex; justify-content: space-between; gap: 10px; font-size: .86rem; }
 .bar-label strong { font-weight: 700; }
 .bar-track { height: 8px; border-radius: 999px; background: #eef1f7; overflow: hidden; }

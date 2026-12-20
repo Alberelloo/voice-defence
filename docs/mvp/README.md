@@ -140,14 +140,18 @@ sessions(
   id, link_id uuid, pipeline_id uuid,
   status text, provider text, model_id text, voice text, language text,
   config_snapshot jsonb, user_audio_storage_key text, user_audio_duration_s float,
-  started_at, ended_at, error text, usage_cost jsonb, created_at
+  started_at, ended_at, error text, usage_cost jsonb,
+  pause_total_s float, pause_count int, created_at
 )
 -- status ∈ ('in_progress','completed','failed')
--- usage_cost = {"input_tokens":int,"output_tokens":int,"audio_in_s":float,"audio_out_s":float,"cost":float}
+-- usage_cost = {"input_tokens":int,"output_tokens":int,"audio_in_s":float,"audio_out_s":float,
+--               "cost":float, "verifier_cost":float?, "total_cost":float?,
+--               "verifier_input_tokens":int?, "verifier_output_tokens":int?}
+-- cost — стоимость диалога в рублях; verifier_cost — проверяющей LLM; total_cost = cost + verifier_cost.
 
 turns(
   id, session_id uuid, seq int, role text, text text,
-  ts_start float, ts_end float,
+  ts_start float, ts_end float, thinking_time_s float?,
   agent_audio_storage_key text, audio_duration_s float,
   tool_events jsonb, barge_in bool, created_at
 )

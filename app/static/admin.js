@@ -38,6 +38,7 @@
   let auditItems = [];
   let llmProviders = [];
   let metrics = null;
+  let costs = null;
   let currentSession = null;
 
   // ---------- generic helpers ----------
@@ -66,9 +67,9 @@
     if (min < 60) return `${min} мин`;
     return `${Math.floor(min / 60)} ч ${min % 60} мин`;
   }
-  function formatMoney(value) {
+  function formatRub(value) {
     const n = Number(value || 0);
-    return n === 0 ? '0' : n.toFixed(2);
+    return `${n.toLocaleString('ru-RU', { minimumFractionDigits: 2, maximumFractionDigits: 2 })} ₽`;
   }
   function formatBytes(bytes) {
     const n = Number(bytes || 0);
@@ -196,7 +197,7 @@
     clearError();
     $('refresh-btn').disabled = true;
     try {
-      const [d, v, p, s, a, m, llm] = await Promise.all([
+      const [d, v, p, s, a, m, llm, c] = await Promise.all([
         api('/api/v1/admin/dialog-models?limit=100'),
         api('/api/v1/admin/verifier-models?limit=100'),
         api('/api/v1/admin/pipelines?limit=100'),
@@ -204,6 +205,7 @@
         api('/api/v1/admin/audit?limit=50'),
         api('/api/v1/admin/metrics'),
         api('/api/v1/admin/llm-providers'),
+        api('/api/v1/admin/costs'),
       ]);
       dialogModels = d.items || [];
       verifierModels = v.items || [];
@@ -212,6 +214,7 @@
       auditItems = a.items || [];
       metrics = m || {};
       llmProviders = llm.providers || [];
+      costs = c || null;
       fillSessionPipelineFilter();
       if (currentView === 'sessions') {
         await loadSessionsFiltered();
@@ -272,7 +275,7 @@
       { label: 'Завершено', value: m.sessions_completed || 0, note: 'успешные защиты', cls: 'good' },
       { label: 'Ошибки', value: m.sessions_failed || 0, note: 'провайдер или клиент', cls: (m.sessions_failed || 0) > 0 ? 'bad' : '' },
       { label: 'Суммарная длительность', value: formatDuration(m.duration_total_s || 0), note: 'по завершённым и текущим', cls: '' },
-      { label: 'Стоимость', value: formatMoney(m.cost_total || 0), note: 'по тарифам COST_RATES', cls: '' },
+      { label: 'Расходы', value: formatRub(m.cost_total || 0), note: 'диалог + проверка, оценка по COST_RATES', cls: '' },
     ];
     $('overview-stats').innerHTML = stats.map((item) => `
       <div class="stat-card ${item.cls}">
@@ -282,9 +285,11 @@
       </div>`).join('');
 
     const costEntries = Object.entries(m.cost_by_pipeline || {}).map(([id, value]) => ({
+      id,
       name: pipelineName(id),
       sessions: Number(value.sessions || 0),
       cost: Number(value.cost || 0),
+      avg: Number(value.cost_avg || (Number(value.sessions || 0) ? value.cost / value.sessions : 0)),
     })).sort((a, b) => b.cost - a.cost);
     if (!costEntries.length) {
       $('overview-costs').innerHTML = '<div class="empty-state">Пока нет данных о стоимости.</div>';
@@ -292,8 +297,12 @@
       const max = Math.max(...costEntries.map((e) => e.cost), 0.0001);
       $('overview-costs').innerHTML = `<div class="bar-list">${costEntries.map((e) => `
         <div class="bar-row">
-          <div class="bar-label"><strong>${esc(e.name)}</strong><span>${e.sessions} сесс. · ${formatMoney(e.cost)}</span></div>
+          <div class="bar-label"><strong>${esc(e.name)}</strong><span>${e.sessions} сесс. · ${formatRub(e.cost)}</span></div>
           <div class="bar-track"><div class="bar-fill" style="width:${Math.max(4, Math.round(e.cost / max * 100))}%"></div></div>
+          <div class="bar-foot">
+            <span class="muted small">в среднем ${formatRub(e.avg)} за сессию</span>
+            <button type="button" class="ghost small-btn" data-cost-pipeline="${esc(e.id)}">Разбивка по сессиям</button>
+          </div>
         </div>`).join('')}</div>`;
     }
 
@@ -333,10 +342,48 @@
     }
   }
 
+  async function openCostBreakdown(pipelineId) {
+    if (!costs) {
+      try {
+        costs = await api('/api/v1/admin/costs');
+      } catch (err) {
+        showError(err.message);
+        return;
+      }
+    }
+    const group = (costs.pipelines || []).find((p) => String(p.pipeline_id) === String(pipelineId));
+    if (!group) {
+      showError('Пайплайн не найден.');
+      return;
+    }
+    const rows = (group.items || []).map((item) => `<tr class="clickable" data-open-session="${esc(item.session_id)}">
+      <td><div class="cell-main">${esc(item.student_label || 'Без метки')}</div><div class="cell-sub">${esc(formatDateTime(item.created_at))}</div></td>
+      <td>${statusBadge(item.status)}</td>
+      <td>${esc(formatDuration(item.duration_s))}</td>
+      <td>${esc(formatRub(item.dialog_cost))}</td>
+      <td>${esc(formatRub(item.verifier_cost))}</td>
+      <td><strong>${esc(formatRub(item.total_cost))}</strong></td>
+    </tr>`).join('');
+    openModalHtml(`${modalHeader(
+      `Стоимость пайплайна: ${group.name}`,
+      `Итого ${formatRub(group.cost_total)} · ${group.sessions_count} сесс. · в среднем ${formatRub(group.cost_avg)}`,
+    )}
+      <div class="modal-body">
+        <p class="muted small">Оценка в рублях: диалог и проверяющая LLM. Тарифы задаются в COST_RATES.</p>
+        ${rows
+          ? `<div class="table-wrap"><table><thead><tr><th>Студент</th><th>Статус</th><th>Длительность</th><th>Диалог</th><th>Проверка</th><th>Итого</th></tr></thead><tbody>${rows}</tbody></table></div>`
+          : '<div class="empty-state">У этого пайплайна пока нет сессий — стоимость 0 ₽.</div>'}
+      </div>`, { wide: true });
+  }
+
   // ---------- pipelines ----------
   function pipelineCard(p) {
     const types = (p.allowed_file_types || []).join(', ');
+    const costInfo = ((costs || {}).pipelines || []).find((g) => String(g.pipeline_id) === String(p.id));
     const actions = [];
+    if (costInfo) {
+      actions.push(`<button type="button" class="ghost small-btn" data-cost-pipeline="${esc(p.id)}">Стоимость</button>`);
+    }
     actions.push(`<button type="button" class="secondary small-btn" data-edit-pipeline="${esc(p.id)}">Редактировать</button>`);
     if (p.status === 'active') {
       actions.push(`<button type="button" class="secondary small-btn" data-generate-links="${esc(p.id)}">Создать ссылки</button>`);
@@ -358,6 +405,7 @@
         <span class="badge">до ${esc(p.max_files)} файлов</span>
         <span class="badge">${esc(mbFromBytes(p.max_file_size_bytes))} на файл</span>
         <span class="badge">${esc(formatDuration(p.default_duration_s))} по умолчанию</span>
+        ${costInfo ? `<span class="badge">стоимость: ${esc(formatRub(costInfo.cost_total))}</span>` : ''}
       </div>
     </article>`;
   }
@@ -819,6 +867,7 @@
           <div class="session-meta">
             <span>${esc(pipelineName(s.pipeline_id))}</span>
             <span>${esc(formatDuration(s.duration_s))}</span>
+            <span>${esc(formatRub(s.total_cost != null ? s.total_cost : (s.usage_cost || {}).cost))}</span>
             <span>${esc(formatDateTime(s.created_at))}</span>
           </div>
         </div>
@@ -950,7 +999,7 @@
           <span>${esc(pipelineName(card.pipeline_id))}</span>
           <span>${esc(card.provider || '—')}${card.voice ? ` · ${esc(card.voice)}` : ''}</span>
           <span>Длительность: ${esc(formatDuration(card.duration_s))}</span>
-          <span>Стоимость: ${esc(formatMoney((card.usage_cost || {}).cost))}</span>
+          <span>Стоимость: ${esc(formatRub(card.total_cost != null ? card.total_cost : (card.usage_cost || {}).cost))}${Number(card.verifier_cost || 0) > 0 ? ` <span class="muted">(диалог ${esc(formatRub(card.dialog_cost))} + проверка ${esc(formatRub(card.verifier_cost))})</span>` : ''}</span>
           ${(card.pause_count || 0) > 0 ? `<span>Пауз: ${esc(card.pause_count)} · ${esc(formatDuration(card.pause_total_s))}</span>` : ''}
           ${card.error ? `<span>Ошибка: ${esc(card.error)}</span>` : ''}
         </div>
@@ -1126,6 +1175,11 @@
     const close = event.target.closest('[data-modal-close]');
     if (close) {
       closeModal();
+      return;
+    }
+    const costPipelineBtn = event.target.closest('[data-cost-pipeline]');
+    if (costPipelineBtn) {
+      openCostBreakdown(costPipelineBtn.dataset.costPipeline);
       return;
     }
     const openSessionBtn = event.target.closest('[data-open-session]');

@@ -6,7 +6,7 @@ import pytest
 from fastapi.testclient import TestClient
 
 from app.config import get_settings
-from app.cost import compute_cost, parse_cost_rates
+from app.cost import compute_cost, parse_cost_rates, session_cost_breakdown
 from app.db import SessionLocal
 from app.factory import create_app
 from app.logging_utils import log_event
@@ -55,6 +55,11 @@ def test_compute_cost():
     assert compute_cost("yandex_realtime", usage, rates) == 9.5
     assert compute_cost("unknown", usage, rates) == 0.0
     assert compute_cost("yandex_realtime", usage, {}) == 0.0
+    assert session_cost_breakdown({"cost": 1.5, "verifier_cost": 0.25}) == {
+        "dialog_cost": 1.5,
+        "verifier_cost": 0.25,
+        "total_cost": 1.75,
+    }
 
 
 def test_invalid_cost_rates_fails_startup():
@@ -148,6 +153,47 @@ def test_metrics_endpoint():
     entry = body["cost_by_pipeline"][str(pipeline["id"])]
     assert entry["sessions"] >= 2
     assert entry["cost"] >= 3.5
+
+
+def test_costs_endpoint_includes_pipeline_total_and_session_breakdown():
+    app = create_app(settings=get_settings(), object_store=InMemoryObjectStore())
+    client = TestClient(app)
+    headers = admin_headers(client)
+    _, _, pipeline = setup_pipeline(client, headers)
+    _, link_id = generate_link(client, headers, pipeline["id"])
+    with SessionLocal() as db:
+        link = db.get(Link, link_id)
+        now = datetime.now(timezone.utc)
+        for dialog_cost, verifier_cost in ((1.5, 0.25), (2.0, 0.5)):
+            db.add(
+                Session(
+                    link_id=link.id,
+                    pipeline_id=link.pipeline_id,
+                    status="completed",
+                    provider="yandex_realtime",
+                    voice="filipp",
+                    language="ru-RU",
+                    config_snapshot=link.config_snapshot,
+                    started_at=now - timedelta(seconds=10),
+                    ended_at=now,
+                    usage_cost={"cost": dialog_cost, "verifier_cost": verifier_cost},
+                )
+            )
+        db.commit()
+
+    r = client.get("/api/v1/admin/costs", headers=headers)
+    assert r.status_code == 200
+    body = r.json()
+    assert body["currency"] == "RUB"
+    assert body["total_cost"] >= 4.25
+    group = next(g for g in body["pipelines"] if g["pipeline_id"] == pipeline["id"])
+    assert group["sessions_count"] >= 2
+    assert group["cost_total"] >= 4.25
+    assert group["cost_avg"] > 0
+    assert sum(item["total_cost"] for item in group["items"]) == pytest.approx(group["cost_total"])
+    item = next(i for i in group["items"] if i["dialog_cost"] == 1.5)
+    assert item["verifier_cost"] == 0.25
+    assert item["total_cost"] == 1.75
 
 
 def test_admin_llm_providers_endpoint():

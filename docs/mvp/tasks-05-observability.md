@@ -13,17 +13,18 @@
 ### Требования (FR)
 
 - FR-14.1. Структурированные логи (JSON): обязательные поля `session_id`, `event`, `provider` (где применимо), `turn` (где применимо); **без** секретов/персональных аудио.
-- FR-14.2. `compute_cost(provider, usage) -> float`. Тарифы из env `COST_RATES` (JSON). Отсутствие/пустой → стоимость 0. Некорректный JSON → ошибка конфигурации на старте.
-- FR-14.3. При завершении сессии: `sessions.usage_cost.cost = compute_cost(provider, usage)` (использует audio_in_s/audio_out_s/input_tokens/output_tokens).
+- FR-14.2. `compute_cost(provider, usage) -> float` в рублях. Тарифы из env `COST_RATES` (JSON). Отсутствие/пустой → стоимость 0. Некорректный JSON → ошибка конфигурации на старте.
+- FR-14.3. При завершении сессии: `sessions.usage_cost.cost = compute_cost(provider, usage)` (диалог; использует audio_in_s/audio_out_s/input_tokens/output_tokens). После вызова проверяющей LLM `usage_cost.verifier_cost` пополняется по её токенам, а `usage_cost.total_cost = cost + verifier_cost`.
 - FR-14.4. `GET /api/v1/admin/metrics` → `200`:
 ```json
 {
   "sessions_total": 10, "sessions_completed": 7, "sessions_failed": 3,
-  "duration_total_s": 5400, "cost_total": 12.5,
-  "cost_by_pipeline": {"<pipeline_id>": {"sessions": 4, "cost": 6.2}}
+  "duration_total_s": 5400, "cost_total": 12.5, "cost_currency": "RUB",
+  "cost_by_pipeline": {"<pipeline_id>": {"sessions": 4, "cost": 6.2, "cost_avg": 1.55}}
 }
 ```
 - FR-14.5. Ошибки провайдера/LLM логируются с `session_id` и `error`.
+- FR-14.6. `GET /api/v1/admin/costs` → `200`: итог в рублях и группы по пайплайнам (`cost_total`, `cost_avg`, `sessions_count`) с разбивкой `items` по сессиям (`dialog_cost`, `verifier_cost`, `total_cost`, `student_label`, `status`, `duration_s`).
 
 ### Корнер-кейсы
 
@@ -35,7 +36,8 @@
 
 - [ ] `compute_cost` по заданным тарифам возвращает корректное число; пустой тариф → 0.
 - [ ] завершение сессии записывает cost>0 при ненулевых тарифах.
-- [ ] `/admin/metrics` агрегирует корректно (fixture с несколькими сессиями).
+- [ ] проверяющая LLM добавляет `verifier_cost` по фактическим токенам; `total_cost = cost + verifier_cost`.
+- [ ] `/admin/metrics` и `/admin/costs` агрегируют корректно (fixture с несколькими сессиями).
 - [ ] логи не содержат API-ключей (проверка по образцу).
 - [ ] невалидный `COST_RATES` → ошибка на старте.
 

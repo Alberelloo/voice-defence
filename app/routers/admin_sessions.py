@@ -9,6 +9,7 @@ from pydantic import BaseModel
 from sqlalchemy.orm import Session as OrmSession
 
 from app.audit import write_audit
+from app.cost import session_cost_breakdown
 from app.deps import get_db, require_admin
 from app.errors import ApiError
 from app.models import (
@@ -74,6 +75,7 @@ def _serialize_session_card(db: OrmSession, session: Session) -> dict:
         .all()
     )
     assessment = db.query(Assessment).filter(Assessment.session_id == session.id).first()
+    cost = session_cost_breakdown(session.usage_cost)
     return {
         "id": session.id,
         "link_id": session.link_id,
@@ -86,6 +88,10 @@ def _serialize_session_card(db: OrmSession, session: Session) -> dict:
         "voice": session.voice,
         "language": session.language,
         "usage_cost": session.usage_cost,
+        "dialog_cost": cost["dialog_cost"],
+        "verifier_cost": cost["verifier_cost"],
+        "total_cost": cost["total_cost"],
+        "currency": "RUB",
         "pause_total_s": session.pause_total_s,
         "pause_count": session.pause_count,
         "error": session.error,

@@ -10,6 +10,7 @@ from fastapi import APIRouter, Depends, Request
 from fastapi.responses import Response
 from sqlalchemy.orm import Session as OrmSession
 
+from app.cost import session_cost_breakdown
 from app.deps import get_db, require_admin
 from app.errors import ApiError
 from app.models import AdminUser, Assessment, Link, Session, SubmissionFile, Turn
@@ -125,6 +126,7 @@ def export_session(
                 json.dumps(_assessment_dict(assessment), ensure_ascii=False, indent=2),
             )
 
+        cost = session_cost_breakdown(session.usage_cost)
         meta = {
             "session": {
                 "id": session.id,
@@ -136,6 +138,7 @@ def export_session(
                 "voice": session.voice,
                 "language": session.language,
                 "usage_cost": session.usage_cost,
+                "cost": {**cost, "currency": "RUB"},
                 "pause_total_s": session.pause_total_s,
                 "pause_count": session.pause_count,
                 "error": session.error,

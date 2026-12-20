@@ -5,6 +5,7 @@ import time
 from datetime import datetime, timezone
 
 from app.config import get_settings
+from app.cost import compute_cost, parse_cost_rates
 from app.db import SessionLocal
 from app.llm import ProviderUnavailable, call_llm, parse_providers
 from app.logging_utils import log_event
@@ -62,6 +63,37 @@ def _validate_output(data, criteria: list) -> bool:
             return False
         seen.add(cid)
     return seen == set(cfg)
+
+
+def _record_verifier_usage(
+    db,
+    session: Session,
+    provider: str | None,
+    model_id: str | None,
+    usage: dict | None,
+) -> None:
+    """Добавляет стоимость проверяющей LLM к usage_cost сессии (в рублях)."""
+    if not isinstance(usage, dict):
+        return
+    input_tokens = int(usage.get("input_tokens") or 0)
+    output_tokens = int(usage.get("output_tokens") or 0)
+    if input_tokens <= 0 and output_tokens <= 0:
+        return
+    rates = parse_cost_rates(get_settings())
+    cost = compute_cost(
+        provider or "",
+        {"input_tokens": input_tokens, "output_tokens": output_tokens},
+        rates,
+    )
+    uc = dict(session.usage_cost or {})
+    uc["verifier_input_tokens"] = int(uc.get("verifier_input_tokens") or 0) + input_tokens
+    uc["verifier_output_tokens"] = int(uc.get("verifier_output_tokens") or 0) + output_tokens
+    uc["verifier_cost"] = round(float(uc.get("verifier_cost") or 0) + cost, 6)
+    uc["verifier_provider"] = provider
+    uc["verifier_model"] = model_id
+    uc["total_cost"] = round(float(uc.get("cost") or 0) + float(uc.get("verifier_cost") or 0), 6)
+    session.usage_cost = uc
+    db.commit()
 
 
 def _build_messages(verifier_cfg: dict, package: dict) -> list[dict]:
@@ -234,9 +266,15 @@ def process_job(
                 return
             model_id = verifier_cfg.get("model_id") or provider_cfg.get("default_model")
 
+            verifier_usage: dict = {}
             call = llm_call or (
                 lambda cfg, model, msgs: call_llm(
-                    cfg, model, msgs, timeout=timeout, retry_delays=retry_delays
+                    cfg,
+                    model,
+                    msgs,
+                    timeout=timeout,
+                    retry_delays=retry_delays,
+                    usage=verifier_usage,
                 )
             )
             try:
@@ -247,6 +285,7 @@ def process_job(
             except Exception:
                 _fail(db, job, "provider_unavailable")
                 return
+            _record_verifier_usage(db, session, provider, model_id, verifier_usage)
 
         try:
             data = json.loads(content)

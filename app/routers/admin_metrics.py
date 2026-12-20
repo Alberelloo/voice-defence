@@ -3,8 +3,9 @@ from __future__ import annotations
 from fastapi import APIRouter, Depends
 from sqlalchemy.orm import Session as OrmSession
 
+from app.cost import session_cost_breakdown
 from app.deps import get_db, require_admin
-from app.models import AdminUser, Session
+from app.models import AdminUser, Link, Pipeline, Session
 
 router = APIRouter(prefix="/api/v1/admin", tags=["admin-metrics"])
 
@@ -26,17 +27,98 @@ def metrics(
     cost_total = 0.0
     for s in sessions:
         duration = _duration_s(s)
-        cost = float((s.usage_cost or {}).get("cost") or 0.0)
+        cost = session_cost_breakdown(s.usage_cost)["total_cost"]
         duration_total += duration
         cost_total += cost
         entry = by_pipeline.setdefault(str(s.pipeline_id), {"sessions": 0, "cost": 0.0})
         entry["sessions"] += 1
         entry["cost"] = round(entry["cost"] + cost, 6)
+        entry["cost_avg"] = round(entry["cost"] / max(1, entry["sessions"]), 6)
     return {
         "sessions_total": len(sessions),
         "sessions_completed": sum(1 for s in sessions if s.status == "completed"),
         "sessions_failed": sum(1 for s in sessions if s.status == "failed"),
         "duration_total_s": round(duration_total, 3),
         "cost_total": round(cost_total, 6),
+        "cost_currency": "RUB",
         "cost_by_pipeline": by_pipeline,
+    }
+
+
+@router.get("/costs")
+def costs(
+    db: OrmSession = Depends(get_db),
+    admin: AdminUser = Depends(require_admin),
+):
+    """Стоимость пайплайнов в рублях с разбивкой по сессиям."""
+    pipelines = db.query(Pipeline).order_by(Pipeline.name.asc()).all()
+    sessions = db.query(Session).all()
+    links = {link.id: link for link in db.query(Link).all()}
+    groups: dict[str, dict] = {}
+    for pipeline in pipelines:
+        groups[str(pipeline.id)] = {
+            "pipeline_id": pipeline.id,
+            "name": pipeline.name,
+            "status": pipeline.status,
+            "sessions_count": 0,
+            "cost_total": 0.0,
+            "cost_avg": 0.0,
+            "duration_total_s": 0.0,
+            "items": [],
+        }
+    total_cost = 0.0
+    for session in sessions:
+        breakdown = session_cost_breakdown(session.usage_cost)
+        pid = str(session.pipeline_id)
+        group = groups.get(pid)
+        if group is None:
+            group = groups.setdefault(
+                pid,
+                {
+                    "pipeline_id": pid,
+                    "name": "Без пайплайна",
+                    "status": "unknown",
+                    "sessions_count": 0,
+                    "cost_total": 0.0,
+                    "cost_avg": 0.0,
+                    "duration_total_s": 0.0,
+                    "items": [],
+                },
+            )
+        link = links.get(session.link_id)
+        duration = _duration_s(session)
+        group["sessions_count"] += 1
+        group["cost_total"] = round(group["cost_total"] + breakdown["total_cost"], 6)
+        group["duration_total_s"] = round(group["duration_total_s"] + duration, 3)
+        group["items"].append(
+            {
+                "session_id": session.id,
+                "student_label": link.student_label if link else "",
+                "status": session.status,
+                "created_at": session.created_at.isoformat() if session.created_at else None,
+                "duration_s": round(duration, 3),
+                "dialog_cost": breakdown["dialog_cost"],
+                "verifier_cost": breakdown["verifier_cost"],
+                "total_cost": breakdown["total_cost"],
+                "verifier_provider": (session.usage_cost or {}).get("verifier_provider"),
+                "verifier_model": (session.usage_cost or {}).get("verifier_model"),
+            }
+        )
+        total_cost += breakdown["total_cost"]
+    result = []
+    for group in groups.values():
+        group["cost_total"] = round(group["cost_total"], 6)
+        group["cost_avg"] = (
+            round(group["cost_total"] / group["sessions_count"], 6)
+            if group["sessions_count"]
+            else 0.0
+        )
+        group["items"].sort(key=lambda item: item["created_at"] or "", reverse=True)
+        result.append(group)
+    result.sort(key=lambda g: (-float(g["cost_total"]), g["name"].lower()))
+    return {
+        "currency": "RUB",
+        "total_cost": round(total_cost, 6),
+        "sessions_total": len(sessions),
+        "pipelines": result,
     }

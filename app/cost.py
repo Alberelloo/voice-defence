@@ -20,6 +20,19 @@ def _num(value) -> float:
         return 0.0
 
 
+def session_cost_breakdown(usage: dict) -> dict:
+    """Стоимость сессии в рублях: диалог + проверяющая LLM."""
+    if not isinstance(usage, dict):
+        usage = {}
+    dialog_cost = round(_num(usage.get("cost")), 6)
+    verifier_cost = round(_num(usage.get("verifier_cost")), 6)
+    return {
+        "dialog_cost": dialog_cost,
+        "verifier_cost": verifier_cost,
+        "total_cost": round(dialog_cost + verifier_cost, 6),
+    }
+
+
 def compute_cost(provider: str, usage: dict, rates: dict) -> float:
     if not isinstance(usage, dict) or not isinstance(rates, dict):
         return 0.0
