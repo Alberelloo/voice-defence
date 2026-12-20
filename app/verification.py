@@ -2,11 +2,14 @@ from __future__ import annotations
 
 from sqlalchemy.orm import Session as OrmSession
 
-from app.models import Job
+from app.models import Assessment, Job
 
 
 def schedule_verification(db: OrmSession, session_id: str) -> bool:
     """Идемпотентно ставит проверку сессии в очередь (T11)."""
+    assessment = db.query(Assessment).filter(Assessment.session_id == str(session_id)).first()
+    if assessment is not None and assessment.status == "finalized":
+        return False
     existing = (
         db.query(Job)
         .filter(Job.type == "verifier", Job.status.in_(["pending", "running"]))

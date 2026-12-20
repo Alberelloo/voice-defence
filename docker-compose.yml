@@ -60,6 +60,18 @@ services:
       - "8000:8000"
     command: ["sh", "-c", "alembic upgrade head && uvicorn app.main:app --host 0.0.0.0 --port 8000"]
 
+  worker:
+    build: .
+    env_file:
+      - .env
+    environment:
+      DATABASE_URL: postgresql+psycopg://vd:vd@postgres:5432/voice_defense
+      S3_ENDPOINT: http://minio:9000
+    depends_on:
+      postgres:
+        condition: service_healthy
+    command: ["sh", "-c", "python -m app.verifier_worker"]
+
 volumes:
   pgdata:
   miniodata:
