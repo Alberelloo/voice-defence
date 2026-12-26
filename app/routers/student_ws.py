@@ -605,6 +605,7 @@ async def student_call_ws(websocket: WebSocket, token: str):
     await websocket.accept()
 
     db = SessionLocal()
+    db.expire_on_commit = False
     try:
         try:
             link = resolve_link(db, token)
@@ -619,6 +620,9 @@ async def student_call_ws(websocket: WebSocket, token: str):
             )
             await websocket.close(code=4401)
             return
+
+        # Не держим соединение из пула, пока клиент может не прислать start.
+        db.close()
 
         # ждём start
         while True:
@@ -686,6 +690,10 @@ async def student_call_ws(websocket: WebSocket, token: str):
             db.refresh(session)
         else:
             session = existing
+
+        # Соединение с БД нужно только для создания/загрузки сессии; не держим его
+        # на всё время голосового диалога (иначе 70 WebSocket исчерпывают пул).
+        db.close()
 
         store = websocket.app.state.object_store
         state = CallState(
