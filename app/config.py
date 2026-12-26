@@ -37,6 +37,9 @@ class Settings(BaseSettings):
     db_pool_timeout: int = 5
     db_pool_pre_ping: bool = True
 
+    # Выделенный executor для DB/файловой работы (не дефолтный executor loop).
+    db_executor_max_workers: int = 64
+
     # Координатор активных ссылок, reaper и проверяющий worker.
     session_coordinator_backend: str = "in_process"
     reaper_interval_s: int = 60

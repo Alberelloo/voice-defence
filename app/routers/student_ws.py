@@ -9,11 +9,13 @@ from dataclasses import dataclass, field
 from datetime import datetime, timezone
 from typing import Any
 
+import anyio
 from fastapi import APIRouter, WebSocket, WebSocketDisconnect
 from sqlalchemy import func
 from sqlalchemy.exc import IntegrityError
 
-from app.async_db import db_run
+from app.async_db import db_run, run_in_db_executor
+from app.audio_spool import AudioSpool
 from app.cost import compute_cost, parse_cost_rates
 from app.db import SessionLocal
 from app.errors import ApiError
@@ -39,12 +41,12 @@ class CallState:
     link_id: str
     store: Any
     max_turns: int = 20
-    user_pcm: bytearray = field(default_factory=bytearray)
+    user_pcm: AudioSpool = field(default_factory=lambda: AudioSpool(16000))
     user_sample_rate: int = 16000
     student_turns: int = 0
     current_agent_turn_id: str | None = None
     current_agent_turn_seq: int | None = None
-    current_agent_audio: bytearray = field(default_factory=bytearray)
+    current_agent_audio: AudioSpool = field(default_factory=lambda: AudioSpool(24000))
     current_agent_sample_rate: int = 24000
     finalized: bool = False
     stopped: bool = False
@@ -68,6 +70,22 @@ class CallState:
     coordinator: Any = None
     takeover_task: asyncio.Task | None = None
 
+    def __post_init__(self) -> None:
+        # Совместимость с прежним API: CallState(user_pcm=bytearray(...)) и
+        # CallState(current_agent_audio=bytearray(...)) нормализуем в AudioSpool.
+        if not isinstance(self.user_pcm, AudioSpool):
+            legacy_user = self.user_pcm
+            user_spool = AudioSpool(int(self.user_sample_rate or 16000))
+            if legacy_user:
+                user_spool.append(bytes(legacy_user))
+            self.user_pcm = user_spool
+        if not isinstance(self.current_agent_audio, AudioSpool):
+            legacy_agent = self.current_agent_audio
+            agent_spool = AudioSpool(int(self.current_agent_sample_rate or 24000))
+            if legacy_agent:
+                agent_spool.append(bytes(legacy_agent))
+            self.current_agent_audio = agent_spool
+
 
 class _CallRejected(Exception):
     """Отказ в старте звонка с кодом закрытия WebSocket (поднимается из потока)."""
@@ -90,7 +108,9 @@ class PreparedCall:
     history: list[dict]
     config: SessionConfig
     resumed: bool
-    user_pcm: bytes
+    # WAV, ранее сохранённый в object store (для resume через
+    # AudioSpool.load_wav_bytes); для новой сессии — пустые байты.
+    user_wav: bytes
     user_sample_rate: int
 
 
@@ -116,6 +136,41 @@ def _pcm_duration(pcm: bytes, sample_rate: int) -> float:
     return len(pcm) / float(sample_rate * 2)
 
 
+def _audio_wav_and_duration(payload: Any, sample_rate: int) -> tuple[bytes, float]:
+    """WAV и длительность из AudioSpool (или, для совместимости, из PCM-байтов)."""
+    if isinstance(payload, AudioSpool):
+        try:
+            return payload.flush_wav_with_duration(sample_rate)
+        except ValueError:
+            # Spool уже закрыт параллельной операцией (её аудио уже сохранено).
+            return b"", 0.0
+    pcm = bytes(payload or b"")
+    if not pcm:
+        return b"", 0.0
+    return _wav_bytes(pcm, sample_rate), _pcm_duration(pcm, sample_rate)
+
+
+def _has_audio(payload: Any, sample_rate: int) -> bool:
+    if isinstance(payload, AudioSpool):
+        return payload.duration_s(sample_rate) > 0.0
+    return bool(payload)
+
+
+def _close_audio_spool(payload: Any) -> None:
+    if isinstance(payload, AudioSpool):
+        try:
+            payload.close()
+        except Exception:
+            pass
+
+
+def _reset_user_spool(state: CallState, spool: Any) -> None:
+    """Закрыть использованный user-spool и подготовить пустой для поздних чанков."""
+    _close_audio_spool(spool)
+    if state.user_pcm is spool:
+        state.user_pcm = AudioSpool(int(state.user_sample_rate or 16000))
+
+
 def _elapsed(state: CallState) -> float:
     if state.started_at is None:
         return 0.0
@@ -131,7 +186,7 @@ def _close_pause_interval(state: CallState) -> None:
 
 # ---------------------------------------------------------------------------
 # Синхронные DB/файловые операции. Каждая открывает собственный короткоживущий
-# SessionLocal() и вызывается только через db_run/asyncio.to_thread.
+# SessionLocal() и вызывается только через db_run/run_in_db_executor.
 # ---------------------------------------------------------------------------
 
 
@@ -157,34 +212,39 @@ async def _persist_pause_metrics(state: CallState) -> None:
 
 
 def _persist_user_audio_sync(
-    session_id: str, pcm: bytes, sample_rate: int, store: Any
+    session_id: str, pcm: Any, sample_rate: int, store: Any
 ) -> None:
-    if not pcm:
+    wav, duration = _audio_wav_and_duration(pcm, sample_rate)
+    if not wav:
         return
     key = f"audio/sessions/{session_id}/user.wav"
-    store.put(key, _wav_bytes(pcm, sample_rate), "audio/wav")
+    store.put(key, wav, "audio/wav")
     with SessionLocal() as db:
         session = db.get(Session, session_id)
         if session is not None:
             session.user_audio_storage_key = key
-            session.user_audio_duration_s = _pcm_duration(pcm, sample_rate)
+            session.user_audio_duration_s = duration
             db.commit()
 
 
 async def _persist_user_audio(state: CallState) -> None:
-    pcm = bytes(state.user_pcm)
-    if not pcm:
+    spool = state.user_pcm
+    if not _has_audio(spool, state.user_sample_rate):
         return
-    await asyncio.to_thread(
-        _persist_user_audio_sync,
-        state.session_id,
-        pcm,
-        state.user_sample_rate,
-        state.store,
-    )
+    try:
+        await run_in_db_executor(
+            _persist_user_audio_sync,
+            state.session_id,
+            spool,
+            state.user_sample_rate,
+            state.store,
+        )
+    finally:
+        _reset_user_spool(state, spool)
 
 
 def _load_user_audio_sync(db, session_id: str, store: Any) -> tuple[bytes, int]:
+    """Вернуть ранее сохранённый WAV целиком и частоту дискретизации из его заголовка."""
     session = db.get(Session, session_id)
     if session is None or not session.user_audio_storage_key:
         return b"", 16000
@@ -192,8 +252,9 @@ def _load_user_audio_sync(db, session_id: str, store: Any) -> tuple[bytes, int]:
     if not store.exists(key):
         return b"", 16000
     try:
-        with wave.open(io.BytesIO(store.get(key)), "rb") as w:
-            return w.readframes(w.getnframes()), w.getframerate()
+        wav_bytes = store.get(key)
+        with wave.open(io.BytesIO(wav_bytes), "rb") as w:
+            return wav_bytes, int(w.getframerate() or 16000)
     except Exception:
         return b"", 16000
 
@@ -321,7 +382,8 @@ async def _start_agent_turn(state: CallState) -> int:
         turn_id, seq = result
         state.current_agent_turn_id = turn_id
         state.current_agent_turn_seq = seq
-        state.current_agent_audio = bytearray()
+        _close_audio_spool(state.current_agent_audio)
+        state.current_agent_audio = AudioSpool(state.current_agent_sample_rate or 24000)
         return seq
 
 
@@ -343,21 +405,18 @@ async def _update_current_agent_text(state: CallState, text: str) -> None:
 
 def _finish_agent_turn_sync(
     turn_id: str,
-    pcm: bytes,
+    pcm: Any,
     sample_rate: int,
     ts_end: float,
     store: Any,
 ) -> None:
     key = None
     duration = None
-    if pcm:
+    wav, duration_s = _audio_wav_and_duration(pcm, sample_rate)
+    if wav:
         key = f"audio/turns/{turn_id}.wav"
-        store.put(
-            key,
-            _wav_bytes(pcm, sample_rate),
-            "audio/wav",
-        )
-        duration = _pcm_duration(pcm, sample_rate)
+        store.put(key, wav, "audio/wav")
+        duration = duration_s
     with SessionLocal() as db:
         turn = db.get(Turn, turn_id)
         if turn is not None:
@@ -372,16 +431,24 @@ async def _finish_agent_turn(state: CallState) -> None:
     turn_id = state.current_agent_turn_id
     if not turn_id:
         return
-    pcm = bytes(state.current_agent_audio)
+    spool = state.current_agent_audio
     sample_rate = state.current_agent_sample_rate
     ts_end = _elapsed(state)
     async with state.db_lock:
-        await asyncio.to_thread(
-            _finish_agent_turn_sync, turn_id, pcm, sample_rate, ts_end, state.store
-        )
-        state.current_agent_turn_id = None
-        state.current_agent_turn_seq = None
-        state.current_agent_audio = bytearray()
+        try:
+            await run_in_db_executor(
+                _finish_agent_turn_sync,
+                turn_id,
+                spool,
+                sample_rate,
+                ts_end,
+                state.store,
+            )
+        finally:
+            state.current_agent_turn_id = None
+            state.current_agent_turn_seq = None
+            _close_audio_spool(spool)
+            state.current_agent_audio = AudioSpool(sample_rate or 24000)
 
 
 def _mark_barge_in_sync(turn_id: str) -> None:
@@ -443,16 +510,17 @@ def _finalize_state_sync(
     settings: Any,
     pause_total_s: float,
     pause_count: int,
-    pcm: bytes,
+    pcm: Any,
     sample_rate: int,
     store: Any,
 ) -> None:
     audio_key = None
     audio_duration = None
-    if pcm:
+    wav, duration = _audio_wav_and_duration(pcm, sample_rate)
+    if wav:
         audio_key = f"audio/sessions/{session_id}/user.wav"
-        store.put(audio_key, _wav_bytes(pcm, sample_rate), "audio/wav")
-        audio_duration = _pcm_duration(pcm, sample_rate)
+        store.put(audio_key, wav, "audio/wav")
+        audio_duration = duration
     with SessionLocal() as db:
         session = db.get(Session, session_id)
         if session is None:
@@ -507,20 +575,23 @@ async def _finalize_state(state: CallState, status: str, error: str | None = Non
             await coordinator.release(state.link_id, state.session_id, ws_id=state.ws_id)
         except Exception:
             pass
-    pcm = bytes(state.user_pcm)
+    spool = state.user_pcm
     async with state.db_lock:
-        await asyncio.to_thread(
-            _finalize_state_sync,
-            state.session_id,
-            status,
-            error,
-            state.settings,
-            float(state.pause_total_s),
-            int(state.pause_count),
-            pcm,
-            state.user_sample_rate,
-            state.store,
-        )
+        try:
+            await run_in_db_executor(
+                _finalize_state_sync,
+                state.session_id,
+                status,
+                error,
+                state.settings,
+                float(state.pause_total_s),
+                int(state.pause_count),
+                spool,
+                state.user_sample_rate,
+                state.store,
+            )
+        finally:
+            _reset_user_spool(state, spool)
 
 
 async def _release_state(state: CallState) -> None:
@@ -531,6 +602,17 @@ async def _release_state(state: CallState) -> None:
         await coordinator.release(state.link_id, state.session_id, ws_id=state.ws_id)
     except Exception:
         pass
+
+
+async def _persist_partial_state(state: CallState) -> None:
+    """Сохранить частичные данные при обрыве и удалить temp-файлы spool."""
+    try:
+        await _release_state(state)
+        await _persist_user_audio(state)
+        await _persist_pause_metrics(state)
+    finally:
+        _close_audio_spool(state.user_pcm)
+        _close_audio_spool(state.current_agent_audio)
 
 
 def _finalize_stale_session(session_id: str) -> None:
@@ -682,7 +764,7 @@ def _prepare_call_sync(token: str, store: Any) -> PreparedCall:
             .filter(Turn.session_id == current.id, Turn.role == "student")
             .count()
         )
-        user_pcm, user_sample_rate = _load_user_audio_sync(db, current.id, store)
+        user_wav, user_sample_rate = _load_user_audio_sync(db, current.id, store)
         return PreparedCall(
             link_id=link.id,
             session_id=current.id,
@@ -694,7 +776,7 @@ def _prepare_call_sync(token: str, store: Any) -> PreparedCall:
             history=history,
             config=config,
             resumed=not created,
-            user_pcm=user_pcm,
+            user_wav=user_wav,
             user_sample_rate=user_sample_rate,
         )
 
@@ -709,6 +791,8 @@ async def _handle_takeover(state: CallState) -> None:
         await _persist_user_audio(state)
         await _persist_pause_metrics(state)
     finally:
+        _close_audio_spool(state.user_pcm)
+        _close_audio_spool(state.current_agent_audio)
         try:
             await state.websocket.close(code=4009)
         except Exception:
@@ -793,7 +877,7 @@ async def _handle_backend_event(event: Event, state: CallState) -> None:
         if event.data:
             if not state.current_agent_turn_id:
                 await _start_agent_turn(state)
-            state.current_agent_audio.extend(event.data)
+            state.current_agent_audio.append(event.data)
             if event.sample_rate:
                 state.current_agent_sample_rate = event.sample_rate
             await _send(
@@ -973,9 +1057,24 @@ async def student_call_ws(websocket: WebSocket, token: str):
             await websocket.close(code=code)
             return
 
+        # Resume: ранее сохранённый WAV переносим в дисковый spool, чтобы
+        # продолжать ту же запись без накопления PCM в RAM.
+        user_spool = AudioSpool(prepared.user_sample_rate or 16000)
+        try:
+            if prepared.user_wav:
+                await run_in_db_executor(
+                    user_spool.load_wav_bytes,
+                    prepared.user_wav,
+                    prepared.user_sample_rate,
+                )
+        except BaseException:
+            user_spool.close()
+            raise
+
         ws_id = str(uuid.uuid4())
         result = await coordinator.acquire(prepared.link_id, prepared.session_id, ws_id)
         if result.status == "conflict":
+            user_spool.close()
             await websocket.send_json(
                 {"type": "error", "code": "already_active", "message": "Call is already active"}
             )
@@ -995,7 +1094,7 @@ async def student_call_ws(websocket: WebSocket, token: str):
             pause_count=prepared.pause_count,
             student_turns=prepared.student_turns,
             grace_seconds=float(getattr(app_state, "grace_seconds", 60.0)),
-            user_pcm=bytearray(prepared.user_pcm),
+            user_pcm=user_spool,
             user_sample_rate=prepared.user_sample_rate,
             ws_id=ws_id,
             coordinator=coordinator,
@@ -1073,7 +1172,7 @@ async def student_call_ws(websocket: WebSocket, token: str):
                         await _send(state, {"type": "error", "code": "validation_error", "message": "Invalid audio data"})
                         continue
                     if chunk:
-                        state.user_pcm.extend(chunk)
+                        state.user_pcm.append(chunk)
                         await state.backend.send_audio(chunk)
                 elif mtype == "text":
                     if state.paused:
@@ -1124,9 +1223,18 @@ async def student_call_ws(websocket: WebSocket, token: str):
                 # Сеть/страница могут пропасть: сохраняем частичные данные и
                 # освобождаем активную ссылку. Сессия остаётся in_progress до
                 # конца max_duration_s + grace — её позже финализирует reaper.
-                await _release_state(state)
-                await _persist_user_audio(state)
-                await _persist_pause_metrics(state)
+                # Shield: отмена задачи (TestClient / graceful shutdown) не
+                # должна прерывать сохранение уже полученного аудио.
+                with anyio.CancelScope(shield=True):
+                    await _persist_partial_state(state)
+        except asyncio.CancelledError:
+            # Задачу могли отменить раньше, чем обработан websocket.disconnect
+            # (так делает TestClient). Частичные данные всё равно сохраняем.
+            if not state.finalized and not state.replaced:
+                state.stopped = True
+                with anyio.CancelScope(shield=True):
+                    await _persist_partial_state(state)
+            raise
         finally:
             if duration_task is not None:
                 duration_task.cancel()
@@ -1149,9 +1257,14 @@ async def student_call_ws(websocket: WebSocket, token: str):
         pass
     finally:
         if state is not None:
-            await _stop_takeover_task(state)
-            await _release_state(state)
             try:
-                coordinator.unregister_socket(state.ws_id)
-            except Exception:
-                pass
+                await _stop_takeover_task(state)
+                await _release_state(state)
+                try:
+                    coordinator.unregister_socket(state.ws_id)
+                except Exception:
+                    pass
+            finally:
+                # Удаляем temp-файлы spool даже при отмене/исключении выше.
+                _close_audio_spool(state.user_pcm)
+                _close_audio_spool(state.current_agent_audio)

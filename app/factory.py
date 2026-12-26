@@ -2,6 +2,8 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import threading
+from concurrent.futures import ThreadPoolExecutor
 from contextlib import asynccontextmanager
 
 from fastapi import FastAPI
@@ -40,6 +42,36 @@ from app.voice.yandex import YandexRealtimeBackend
 from app.security import seed_admin
 
 logger = logging.getLogger("voice_defence")
+
+# Health-check'и не должны ждать освобождения потоков DB-экзекьютора или
+# дефолтного executor'а Starlette: для них отдельный маленький ленивый пул.
+HEALTH_EXECUTOR_MAX_WORKERS = 2
+_health_executor: ThreadPoolExecutor | None = None
+_health_executor_lock = threading.Lock()
+
+
+def get_health_executor() -> ThreadPoolExecutor:
+    """Лениво создать/вернуть отдельный executor для /healthz и /readyz."""
+    global _health_executor
+    # Позволяем тестам подменить executor модульным атрибутом HEALTH_EXECUTOR.
+    override = globals().get("HEALTH_EXECUTOR")
+    if override is not None:
+        return override
+    if _health_executor is None:
+        with _health_executor_lock:
+            if _health_executor is None:
+                _health_executor = ThreadPoolExecutor(
+                    max_workers=HEALTH_EXECUTOR_MAX_WORKERS,
+                    thread_name_prefix="vd-health",
+                )
+    return _health_executor
+
+
+def __getattr__(name: str):
+    """Ленивый доступ к ``HEALTH_EXECUTOR`` как к модульному атрибуту."""
+    if name == "HEALTH_EXECUTOR":
+        return get_health_executor()
+    raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
 
 
 def create_app(
@@ -225,9 +257,14 @@ def create_app(
     app.mount("/static", StaticFiles(directory=str(STATIC_DIR)), name="static")
 
     @app.get("/healthz")
-    def healthz():
-        db_ok = check_db_fast()
-        os_ok = bool(object_store.health())
+    async def healthz():
+        loop = asyncio.get_running_loop()
+        executor = get_health_executor()
+        db_ok, os_ok = await asyncio.gather(
+            loop.run_in_executor(executor, check_db_fast),
+            loop.run_in_executor(executor, object_store.health),
+        )
+        os_ok = bool(os_ok)
         if db_ok and os_ok:
             return {"status": "ok", "db": True, "object_store": True}
         return JSONResponse(
@@ -236,8 +273,14 @@ def create_app(
         )
 
     @app.get("/readyz")
-    def readyz():
-        if check_db_fast() and bool(object_store.health()):
+    async def readyz():
+        loop = asyncio.get_running_loop()
+        executor = get_health_executor()
+        db_ok = bool(await loop.run_in_executor(executor, check_db_fast))
+        os_ok = False
+        if db_ok:
+            os_ok = bool(await loop.run_in_executor(executor, object_store.health))
+        if db_ok and os_ok:
             return {"status": "ready"}
         return JSONResponse(status_code=503, content={"status": "not_ready"})
 

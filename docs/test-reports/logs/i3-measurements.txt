@@ -1,0 +1,18 @@
+python.exe : C:\Users\Ivano\Desktop\voice-defence\.venv\Lib\site-packages\fastapi\testclient.py:1: StarletteDeprecation
+Warning: Using `httpx` with `starlette.testclient` is deprecated; install `httpx2` instead.
+строка:36 знак:6
++ '@ | & 'C:\Users\Ivano\Desktop\voice-defence\.venv\Scripts\python.exe ...
++      ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+    + CategoryInfo          : NotSpecified: (C:\Users\Ivano\...ttpx2` instead.:String) [], RemoteException
+    + FullyQualifiedErrorId : NativeCommandError
+ 
+  from starlette.testclient import TestClient as TestClient  # noqa
+pool config: size=20 max_overflow=30 capacity=50 checkedout_before=0
+exhausted: checkedout=50 overflow=30
+check_db_fast #1: ok=True elapsed=0.0195s
+check_db_fast #2: ok=True elapsed=0.0027s
+check_db_fast #3: ok=True elapsed=0.0023s
+/healthz #1: status=200 body={'status': 'ok', 'db': True, 'object_store': True} elapsed=0.1071s
+/healthz #2: status=200 body={'status': 'ok', 'db': True, 'object_store': True} elapsed=0.0117s
+/healthz #3: status=200 body={'status': 'ok', 'db': True, 'object_store': True} elapsed=0.0145s
+released: checkedout=0
