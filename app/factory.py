@@ -1,5 +1,9 @@
 from __future__ import annotations
 
+import asyncio
+import logging
+from contextlib import asynccontextmanager
+
 from fastapi import FastAPI
 from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse
@@ -8,10 +12,11 @@ from sqlalchemy import text
 
 from app.config import Settings, get_settings
 from app.cost import parse_cost_rates
-from app.db import SessionLocal, check_db, engine
+from app.db import SessionLocal, check_db_fast, engine
 from app.errors import ApiError, api_error_handler
 from app.object_store import LocalObjectStore, MinioObjectStore, ObjectStore
 from app.rate_limit import SlidingWindowLimiter
+from app.recovery import Reaper
 from app.routers import (
     admin_audit,
     admin_auth,
@@ -28,20 +33,28 @@ from app.routers import (
     student_ws,
 )
 from app.routers.pages import STATIC_DIR
+from app.session_coordinator import SessionCoordinator, build_coordinator
 from app.voice.demo import DemoVoiceBackend
 from app.voice.qwen import QwenOmniBackend
 from app.voice.yandex import YandexRealtimeBackend
 from app.security import seed_admin
+
+logger = logging.getLogger("voice_defence")
 
 
 def create_app(
     settings: Settings | None = None,
     object_store: ObjectStore | None = None,
     voice_backend_factory=None,
-    grace_seconds: float = 60.0,
+    grace_seconds: float | None = None,
 ) -> FastAPI:
     settings = settings or get_settings()
     parse_cost_rates(settings)  # невалидный COST_RATES — ошибка на старте
+
+    if grace_seconds is None:
+        grace_seconds = float(getattr(settings, "grace_seconds", 60.0))
+    else:
+        grace_seconds = float(grace_seconds)
 
     if object_store is None:
         if settings.object_store_backend.lower() == "local":
@@ -67,10 +80,73 @@ def create_app(
     with SessionLocal() as db:
         seed_admin(db, settings)
 
-    app = FastAPI(title="Voice Defence", version="0.1.0")
+    shutdown_timeout_s = float(getattr(settings, "shutdown_timeout_s", 15.0) or 15.0)
+
+    @asynccontextmanager
+    async def lifespan(application: FastAPI):
+        """Старт/остановка фоновых компонентов: coordinator и reaper.
+
+        FastAPI вызывает shutdown по SIGTERM/SIGINT. На остановке перестаём
+        принимать новые запросы (флаг ``shutting_down`` + uvicorn), закрываем
+        активные WebSocket (штатный disconnect-путь сохранит частичные данные),
+        ждём завершения обработчиков не дольше ``SHUTDOWN_TIMEOUT_S`` и
+        освобождаем ресурсы координатора.
+        """
+        coordinator: SessionCoordinator | None = getattr(
+            application.state, "coordinator", None
+        )
+        reaper: Reaper | None = getattr(application.state, "reaper", None)
+        if coordinator is not None:
+            try:
+                await coordinator.start()
+            except Exception:  # pragma: no cover - зависит от окружения
+                logger.exception("lifespan.coordinator_start_failed")
+        if reaper is not None:
+            await reaper.start()
+        try:
+            yield
+        finally:
+            application.state.shutting_down = True
+            loop = asyncio.get_running_loop()
+            deadline = loop.time() + max(0.0, shutdown_timeout_s)
+
+            if reaper is not None:
+                try:
+                    await reaper.stop(timeout=max(0.1, deadline - loop.time()))
+                except Exception:  # pragma: no cover - зависит от окружения
+                    logger.exception("lifespan.reaper_stop_failed")
+            if coordinator is not None:
+                try:
+                    await coordinator.close_active_sockets(code=1012)
+                except Exception:  # pragma: no cover - зависит от окружения
+                    logger.exception("lifespan.close_sockets_failed")
+                try:
+                    await coordinator.wait_until_idle(
+                        timeout=max(0.0, deadline - loop.time())
+                    )
+                except Exception:  # pragma: no cover - зависит от окружения
+                    logger.exception("lifespan.wait_idle_failed")
+                try:
+                    await coordinator.aclose()
+                except Exception:  # pragma: no cover - зависит от окружения
+                    logger.exception("lifespan.coordinator_close_failed")
+
+    app = FastAPI(title="Voice Defence", version="0.1.0", lifespan=lifespan)
     app.state.settings = settings
     app.state.object_store = object_store
     app.state.grace_seconds = grace_seconds
+    app.state.shutting_down = False
+
+    coordinator = build_coordinator(settings)
+    app.state.coordinator = coordinator
+    try:
+        reaper_interval_s = float(getattr(settings, "reaper_interval_s", 60.0) or 60.0)
+    except (TypeError, ValueError):
+        reaper_interval_s = 60.0
+    app.state.reaper = Reaper(
+        interval_s=reaper_interval_s, grace_seconds=grace_seconds
+    )
+
     if voice_backend_factory is None:
         if settings.demo_mode or settings.demo_voice:
             def voice_backend_factory(config):  # noqa: ANN001
@@ -96,6 +172,16 @@ def create_app(
 
     @app.middleware("http")
     async def rate_limit_middleware(request, call_next):  # noqa: ANN001
+        if getattr(app.state, "shutting_down", False):
+            return JSONResponse(
+                status_code=503,
+                content={
+                    "error": {
+                        "code": "shutting_down",
+                        "message": "Server is shutting down",
+                    }
+                },
+            )
         if settings.rate_limit_enabled:
             ip = request.client.host if request.client else "unknown"
             path = request.url.path
@@ -140,7 +226,7 @@ def create_app(
 
     @app.get("/healthz")
     def healthz():
-        db_ok = check_db()
+        db_ok = check_db_fast()
         os_ok = bool(object_store.health())
         if db_ok and os_ok:
             return {"status": "ok", "db": True, "object_store": True}
@@ -151,7 +237,7 @@ def create_app(
 
     @app.get("/readyz")
     def readyz():
-        if check_db() and bool(object_store.health()):
+        if check_db_fast() and bool(object_store.health()):
             return {"status": "ready"}
         return JSONResponse(status_code=503, content={"status": "not_ready"})
 

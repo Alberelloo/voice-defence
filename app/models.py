@@ -10,10 +10,12 @@ from sqlalchemy import (
     DateTime,
     Float,
     ForeignKey,
+    Index,
     Integer,
     String,
     Text,
     UniqueConstraint,
+    text,
 )
 from sqlalchemy.dialects.postgresql import JSONB, UUID as PGUUID
 from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column
@@ -112,6 +114,17 @@ class Link(Base):
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=_now)
 
 
+class ActiveLink(Base):
+    """Активная WebSocket-ссылка (для PostgresCoordinator)."""
+
+    __tablename__ = "active_links"
+
+    link_id: Mapped[str] = mapped_column(PGUUID(as_uuid=False), primary_key=True)
+    session_id: Mapped[str] = mapped_column(PGUUID(as_uuid=False), nullable=False)
+    ws_id: Mapped[str] = mapped_column(PGUUID(as_uuid=False), nullable=False)
+    updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=_now, onupdate=_now)
+
+
 class SubmissionFile(Base):
     __tablename__ = "submission_files"
 
@@ -128,6 +141,14 @@ class SubmissionFile(Base):
 
 class Session(Base):
     __tablename__ = "sessions"
+    __table_args__ = (
+        Index(
+            "uq_sessions_one_in_progress_per_link",
+            "link_id",
+            unique=True,
+            postgresql_where=text("status = 'in_progress'"),
+        ),
+    )
 
     id: Mapped[str] = mapped_column(PGUUID(as_uuid=False), primary_key=True, default=_uuid)
     link_id: Mapped[str] = mapped_column(PGUUID(as_uuid=False), ForeignKey("links.id"), nullable=False, index=True)
@@ -188,9 +209,13 @@ class Assessment(Base):
 
 class Job(Base):
     __tablename__ = "jobs"
+    __table_args__ = (
+        Index("uq_jobs_job_key", "job_key", unique=True),
+    )
 
     id: Mapped[str] = mapped_column(PGUUID(as_uuid=False), primary_key=True, default=_uuid)
     type: Mapped[str] = mapped_column(String(32), nullable=False)
+    job_key: Mapped[str | None] = mapped_column(String(255), nullable=True)
     payload: Mapped[dict] = mapped_column(JSONB, nullable=False, default=dict)
     status: Mapped[str] = mapped_column(String(16), nullable=False, default="pending", index=True)
     attempts: Mapped[int] = mapped_column(Integer, nullable=False, default=0)

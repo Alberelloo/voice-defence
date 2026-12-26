@@ -1,7 +1,9 @@
 from __future__ import annotations
 
 import json
-import time
+import signal
+import threading
+from concurrent.futures import ThreadPoolExecutor, as_completed
 from datetime import datetime, timezone
 
 from app.config import get_settings
@@ -18,9 +20,38 @@ from app.models import (
     Turn,
 )
 
+_POLL_INTERVAL_S = 1.0
+
 
 def _now() -> datetime:
     return datetime.now(timezone.utc)
+
+
+def _setting(name: str, default):
+    """Читает настройку с дефолтом, пока поле может отсутствовать в Settings."""
+    try:
+        return getattr(get_settings(), name, default)
+    except Exception:
+        return default
+
+
+def _normalize_concurrency(value) -> int:
+    try:
+        number = int(value)
+    except (TypeError, ValueError):
+        number = 2
+    return max(1, min(16, number))
+
+
+def _verifier_concurrency() -> int:
+    return _normalize_concurrency(_setting("verifier_concurrency", 2))
+
+
+def _job_max_attempts() -> int:
+    try:
+        return max(1, int(_setting("job_max_attempts", 3)))
+    except (TypeError, ValueError):
+        return 3
 
 
 def _fail(db, job: Job, code: str) -> None:
@@ -210,15 +241,34 @@ def process_job(
     retry_delays: tuple[float, ...] = (1.0, 2.0, 4.0),
     timeout: float = 120.0,
     demo_mode: bool | None = None,
+    already_claimed: bool = False,
 ) -> None:
+    """Обрабатывает одну задачу проверки.
+
+    ``already_claimed=True`` означает, что задачу уже атомарно забрал
+    ``claim_pending_jobs`` (статус running, attempts/locked_at проставлены).
+    Прямой вызов с pending-задачей сам захватывает её через FOR UPDATE
+    SKIP LOCKED, поэтому два параллельных вызова не обработают её дважды.
+    """
     with SessionLocal() as db:
-        job = db.get(Job, job_id)
-        if job is None or job.status != "pending":
-            return
-        job.status = "running"
-        job.attempts = (job.attempts or 0) + 1
-        job.locked_at = _now()
-        db.commit()
+        if already_claimed:
+            job = db.get(Job, job_id)
+            if job is None or job.status != "running":
+                return
+        else:
+            job = (
+                db.query(Job)
+                .filter(Job.id == job_id)
+                .with_for_update(skip_locked=True)
+                .first()
+            )
+            if job is None or job.status != "pending":
+                db.rollback()
+                return
+            job.status = "running"
+            job.attempts = (job.attempts or 0) + 1
+            job.locked_at = _now()
+            db.commit()
 
         session_id = (job.payload or {}).get("session_id")
         session = db.get(Session, session_id) if session_id else None
@@ -328,31 +378,157 @@ def process_job(
         log_event("verifier.done", session_id=session.id, job_id=job.id)
 
 
-def run_pending_jobs(limit: int = 10, **kwargs) -> int:
-    processed = 0
-    while processed < limit:
+def claim_pending_jobs(limit: int) -> list[str]:
+    """Атомарно забирает до ``limit`` pending-задач verifier.
+
+    Строки блокируются в короткой транзакции: ``SELECT ... ORDER BY created_at
+    LIMIT n FOR UPDATE SKIP LOCKED``, затем в той же транзакции переводятся в
+    ``running`` (attempts += 1, locked_at = now) и коммитятся. Другой worker
+    пропустит занятые строки (SKIP LOCKED) и не возьмёт уже помеченные running.
+    """
+    if limit <= 0:
+        return []
+    now = _now()
+    with SessionLocal() as db:
+        jobs = (
+            db.query(Job)
+            .filter(Job.type == "verifier", Job.status == "pending")
+            .order_by(Job.created_at.asc())
+            .limit(limit)
+            .with_for_update(skip_locked=True)
+            .all()
+        )
+        if not jobs:
+            return []
+        for job in jobs:
+            job.status = "running"
+            job.attempts = (job.attempts or 0) + 1
+            job.locked_at = now
+        job_ids = [job.id for job in jobs]
+        db.commit()
+    return job_ids
+
+
+def _release_failed_claim(job_id: str, exc: BaseException) -> None:
+    """Не оставлять задачу в running, если process_job упал нештатно.
+
+    Пока попыток меньше лимита — возвращаем в pending, иначе failed с кодом.
+    """
+    code = f"worker_error:{type(exc).__name__}"
+    try:
         with SessionLocal() as db:
-            job = (
-                db.query(Job)
-                .filter(Job.type == "verifier", Job.status == "pending")
-                .order_by(Job.created_at.asc())
-                .first()
-            )
-            job_id = job.id if job else None
-        if job_id is None:
-            break
-        process_job(job_id, **kwargs)
-        processed += 1
+            job = db.get(Job, job_id)
+            if job is None or job.status != "running":
+                return
+            job.locked_at = None
+            if (job.attempts or 0) >= _job_max_attempts():
+                job.status = "failed"
+                job.last_error = code
+            else:
+                job.status = "pending"
+                job.last_error = None
+            db.commit()
+    except Exception as error:  # pragma: no cover - защита от каскада ошибок
+        log_event("verifier.release_failed", job_id=job_id, error=repr(error))
+
+
+def run_pending_jobs(
+    limit: int = 10,
+    *,
+    concurrency: int | None = None,
+    executor: ThreadPoolExecutor | None = None,
+    stop_event: threading.Event | None = None,
+    **kwargs,
+) -> int:
+    """Забирает и параллельно обрабатывает pending-задачи verifier.
+
+    ``limit`` — максимум задач за вызов. ``concurrency`` по умолчанию берётся
+    из ``Settings.verifier_concurrency`` (1..16). ``kwargs`` передаются в
+    ``process_job`` (llm_call, retry_delays, timeout, demo_mode).
+    """
+    if limit <= 0:
+        return 0
+    workers = _normalize_concurrency(concurrency if concurrency is not None else _verifier_concurrency())
+    own_executor = executor is None
+    pool = executor or ThreadPoolExecutor(max_workers=workers, thread_name_prefix="verifier")
+    processed = 0
+    try:
+        while processed < limit and not (stop_event is not None and stop_event.is_set()):
+            batch_size = min(limit - processed, workers)
+            job_ids = claim_pending_jobs(batch_size)
+            if not job_ids:
+                break
+            futures = {}
+            for job_id in job_ids:
+                futures[pool.submit(process_job, job_id, already_claimed=True, **kwargs)] = job_id
+            for future in as_completed(futures):
+                job_id = futures[future]
+                processed += 1
+                try:
+                    future.result()
+                except Exception as exc:
+                    log_event("verifier.worker_error", job_id=job_id, error=repr(exc))
+                    _release_failed_claim(job_id, exc)
+    finally:
+        if own_executor:
+            pool.shutdown(wait=True)
     return processed
 
 
-def main() -> None:  # pragma: no cover
-    while True:
+def _install_signal_handlers(stop_event: threading.Event) -> dict:
+    def _handle(signum, _frame):
+        stop_event.set()
+
+    previous: dict = {}
+    for name in ("SIGINT", "SIGTERM"):
+        sig = getattr(signal, name, None)
+        if sig is None:
+            continue
         try:
-            run_pending_jobs()
-        except Exception:
+            previous[sig] = signal.getsignal(sig)
+            signal.signal(sig, _handle)
+        except (ValueError, OSError):  # не главный поток / платформа без сигнала
+            previous.pop(sig, None)
+    return previous
+
+
+def _restore_signal_handlers(previous: dict) -> None:
+    for sig, handler in previous.items():
+        try:
+            signal.signal(sig, handler)
+        except (ValueError, OSError):
             pass
-        time.sleep(1.0)
+
+
+def main() -> None:  # pragma: no cover
+    stop = threading.Event()
+    previous_handlers = _install_signal_handlers(stop)
+    recovered = 0
+    try:
+        try:
+            from app.recovery import recover_stale_jobs
+
+            recovered = recover_stale_jobs()
+        except Exception as exc:
+            log_event("verifier.recovery_failed", error=repr(exc))
+        workers = _verifier_concurrency()
+        with ThreadPoolExecutor(max_workers=workers, thread_name_prefix="verifier") as pool:
+            try:
+                while not stop.is_set():
+                    try:
+                        processed = run_pending_jobs(executor=pool, stop_event=stop)
+                    except Exception as exc:
+                        log_event("verifier.loop_failed", error=repr(exc))
+                        processed = 0
+                    if processed == 0 and not stop.is_set():
+                        stop.wait(_POLL_INTERVAL_S)
+            except KeyboardInterrupt:
+                stop.set()
+    except KeyboardInterrupt:
+        stop.set()
+    finally:
+        _restore_signal_handlers(previous_handlers)
+        log_event("verifier.stopped", recovered=recovered)
 
 
 if __name__ == "__main__":  # pragma: no cover

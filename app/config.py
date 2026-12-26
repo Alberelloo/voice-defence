@@ -31,6 +31,21 @@ class Settings(BaseSettings):
     student_rate_limit_per_min: int = 10
     admin_login_rate_limit_per_5min: int = 5
 
+    # Пул соединений SQLAlchemy.
+    db_pool_size: int = 20
+    db_max_overflow: int = 30
+    db_pool_timeout: int = 5
+    db_pool_pre_ping: bool = True
+
+    # Координатор активных ссылок, reaper и проверяющий worker.
+    session_coordinator_backend: str = "in_process"
+    reaper_interval_s: int = 60
+    job_lease_s: int = 600
+    job_max_attempts: int = 3
+    verifier_concurrency: int = 2
+    shutdown_timeout_s: int = 15
+    grace_seconds: float = 60.0
+
     # Локальное демо без ключей провайдеров: fake-голос и fake-проверка.
     demo_mode: bool = False
     demo_voice: bool = False
