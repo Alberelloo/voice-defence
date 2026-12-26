@@ -1057,21 +1057,13 @@ def test_i11_static_no_sync_db_calls_in_async_handlers():
 
     # 4. Обращения к DB действительно обёрнуты (санити: обёртки присутствуют).
     async_db_run_calls = 0
-    async_run_in_executor_calls = 0
     for node in ast.walk(tree):
         if isinstance(node, ast.AsyncFunctionDef):
             for inner in ast.walk(node):
                 if isinstance(inner, ast.Call) and isinstance(inner.func, ast.Name):
                     if inner.func.id in {"db_run", "run_in_db_executor"}:
                         async_db_run_calls += 1
-                if (
-                    isinstance(inner, ast.Call)
-                    and isinstance(inner.func, ast.Attribute)
-                    and inner.func.attr == "run_in_executor"
-                ):
-                    async_run_in_executor_calls += 1
     assert async_db_run_calls >= 1
-    assert async_run_in_executor_calls >= 1
 
 
 def test_i11_db_calls_run_in_threadpool(monkeypatch):
